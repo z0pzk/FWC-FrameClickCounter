@@ -21,9 +21,8 @@ endif()
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 # ImGui для оверлея: gd-imgui-cocos тянет dear imgui через CPM (идёт вместе с Geode SDK).
-# Если версия imgui по умолчанию не подходит, раскомментируйте и укажите нужную:
-# set(IMGUI_VERSION "v1.92.3-docking" CACHE STRING "" FORCE)
-CPMAddPackage("gh:matcool/gd-imgui-cocos#1.0.0")
+# Тег 1.0.0 несовместим с Geode v6 — пиним голову ветки geode (v6-совместимая, imgui 1.92.4).
+CPMAddPackage("gh:matcool/gd-imgui-cocos#934958c68b1f050a8976d893584fa71368c1df1f")
 target_link_libraries(${PROJECT_NAME} imgui-cocos)
 
 setup_geode_mod(${PROJECT_NAME})
