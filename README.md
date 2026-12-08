@@ -27,6 +27,20 @@ cmake --build build --config RelWithDebInfo
 Для оверлея используется [`gd-imgui-cocos`](https://github.com/matcool/gd-imgui-cocos)
 (подключён через CPM, тег `1.0.0`) — ImGui больше не входит в состав SDK.
 
+### GitHub Actions
+
+Пуш в репозиторий запускает сборку через официальный
+[`geode-sdk/build-geode-mod`](https://github.com/geode-sdk/build-geode-mod)
+для **Windows** и **Android64** (`.github/workflows/build.yml`); собранные
+`.geode` пакеты — в артефактах «Build Output».
+
+### Android64
+
+Поддерживается (ключ `android64` в `mod.json`). Оверлей ограничен размером
+экрана (`DisplaySize * 0.95`, с `SetNextWindowSizeConstraints`) — на телефоне
+окно всегда помещается в дисплей и при необходимости скроллится. Ввод через
+тачскрин обрабатывает gd-imgui-cocos.
+
 ## Использование
 
 1. Положите макро в папку `<saveDir>/macros` (`saveDir` мода: `%LOCALAPPDATA%/Geometry Dash/geode/mods/fwc.frame-click-counter/macros`).
