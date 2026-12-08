@@ -1,0 +1,18 @@
+# Build
+build/
+build-*/
+out/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+
+# Geode local
+local/
+geode.sdk
+
+# OS
+Thumbs.db
+.DS_Store
