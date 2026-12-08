@@ -30,6 +30,7 @@ enum class Speed : int { S05 = 0, S1 = 1, S2 = 2, S3 = 3, S4 = 4 };
 inline constexpr double kUnitsPerVel = 60.0;  // 1 Vel = 60 units/s
 inline constexpr double kBlockSize   = 30.0;  // 1 блок = 30 units
 inline constexpr double kGroundY     = 105.0; // верхняя кромка земли, units
+inline constexpr int    kSpeedCount  = 5;     // порталы скорости 0.5x..4x
 
 // --- горизонтальные скорости, units/s (классическая таблица GD) ---
 double xSpeedUnitsPerSec(Speed sp);           // 251.16 / 311.58 / 387.42 / 468.0 / 576.0

@@ -20,7 +20,7 @@ static bool jsonBoolOr(const matjson::Value& v, bool def) {
     return def;
 }
 
-static std::string jsonStrOr(const matjson::Value& v, const char* def) {
+static std::string jsonStrOr(const matjson::Value& v, std::string def) {
     if (v.isString()) {
         auto s = v.asString();
         return s ? s.unwrap() : def;
@@ -95,7 +95,7 @@ bool WishlistParser::parse(const std::string& text, Macro& out, std::string& err
             break;
         }
     }
-    out.meta.levelName = jsonStrOr(root["level"], jsonStrOr(root["levelName"], "").c_str());
+    out.meta.levelName = jsonStrOr(root["level"], jsonStrOr(root["levelName"], ""));
 
     // bindings-вариант (xdBot-подобный) отдаём профильному парсеру
     if (root.contains("bindings") && root["bindings"].isArray()) {
@@ -172,7 +172,7 @@ std::string WishlistParser::serialize(const Macro& macro) {
         const auto& in = sorted[i];
         if (i) out += ",";
         out += "\n    {\"tick\": " + std::to_string(in.tick);
-        out += ", \"button\": \"" + buttonName(in.button) + "\"";
+        out += std::string(", \"button\": \"") + buttonName(in.button) + "\"";
         out += ", \"down\": ";
         out += in.isDown ? "true" : "false";
         out += ", \"player\": ";

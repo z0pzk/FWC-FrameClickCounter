@@ -401,8 +401,8 @@ LevelData captureLevel(PlayLayer* pl) {
 // ---------------------------------------------------------------------------
 
 class $modify(FWCPlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool useTestMode, bool fromReplay) {
-        if (!PlayLayer::init(level, useTestMode, fromReplay))
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects))
             return false;
         fwc::Core::get().onEnterLevel(this);
         return true;
