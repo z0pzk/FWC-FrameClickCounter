@@ -175,15 +175,15 @@ void clearClickHud() {
     for (int& v : g_liveBuckets) v = 0;
 }
 
-cocos2d::CCNode* ensureClickHud() {
+cocos2d::CCNode* ensureClickHud(GJBaseGameLayer* base) {
     if (g_hudRoot && g_hudRoot->getParent()) return g_hudRoot;
+    if (!base) return nullptr;
 
-    auto* scene = cocos2d::CCDirector::sharedDirector()->getRunningScene();
-    if (!scene) return nullptr;
-
+    // Держим HUD ребёнком PlayLayer: он уходит вместе с уровнем и не может
+    // пережить смену сцены.
     g_hudRoot = cocos2d::CCNode::create();
     g_hudRoot->setID("fwc-window-hud"_spr);
-    scene->addChild(g_hudRoot, 1005);
+    base->addChild(g_hudRoot, 1005);
 
     const cocos2d::CCSize win = cocos2d::CCDirector::sharedDirector()->getWinSize();
     // 13 строк не должны закрывать пол-экрана на низких разрешениях.
@@ -212,8 +212,8 @@ cocos2d::CCNode* ensureClickHud() {
 }
 
 // Регистрирует клик в live-гистограмме и обновляет HUD.
-void hudAddClick(int bucket, const std::string& comment) {
-    if (!ensureClickHud()) return;
+void hudAddClick(GJBaseGameLayer* base, int bucket, const std::string& comment) {
+    if (!ensureClickHud(base)) return;
     bucket = std::clamp(bucket, 0, 12);
     g_liveBuckets[bucket]++;
 
@@ -596,7 +596,7 @@ void Core::advancePlayback(GJBaseGameLayer* base) {
             if (player) {
                 spawnClickMarker(base, player->getPosition(), bucket, labelValue);
             }
-            hudAddClick(bucket, windowHeadline.empty() ? windowComment : windowHeadline);
+            hudAddClick(base, bucket, windowHeadline.empty() ? windowComment : windowHeadline);
         }
 
         injectMacroInput(base, in);
