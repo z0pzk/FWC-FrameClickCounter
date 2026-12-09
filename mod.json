@@ -8,7 +8,7 @@
     "name": "FWC Frame Click Counter",
     "version": "v1.0.0",
     "developer": "FWC",
-    "description": "CBF analyzer: clicks between rendered frames from macros (FB Counter analog) with a click editor. Wishlist .json / XD Bot .gbot.",
+    "description": "CBF analyzer: clicks between rendered frames from macros (FB Counter analog) with a click editor. Wishlist .json / XD Bot .gbot. bebeeebebe",
     "tags": ["utility", "gameplay"],
     "dependencies": []
 }
