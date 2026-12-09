@@ -9,6 +9,7 @@
 #include "sim/Simulator.h"
 #include "sim/CBFAnalyzer.h"
 
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -56,6 +57,42 @@ public:
     // PlayerObject::pushButton/releaseButton (фолбэк для инъекций ботов).
     void onGameButton(bool down, int button, bool isPlayer1, double levelTime);
     void onPlayerButton(PlayerObject* player, int button, bool down);
+
+    // --- воспроизведение макро в игре (как у бота / FB Counter) ---
+    std::atomic<bool> playback{false};
+    size_t playCursor = 0;
+    double playBaseTime = -1.0;       // levelTime первого кадра проигрывания
+    Macro playMacro;                  // снимок working на момент старта
+    std::vector<float> playWindowFrames; // кадров до следующего клика для каждого события
+    bool autoPlayOnLoad = false;      // авто-проигрыш после загрузки/записи
+
+    void startPlayback();             // сброс уровня с начала + запуск
+    void stopPlayback();
+    void onPreUpdate(GJBaseGameLayer* base);      // инъекция ввода до шага физики
+    void advancePlayback(GJBaseGameLayer* base);  // вызывается из update-хука
+
+    // --- окна кликов (целые кадры монитора, округление вниз) ---
+    // windowCounts[N] — число кликов, у которых до следующего клика ровно N
+    // отрисованных кадров; индекс 12 — «12 и больше».
+    // Фиксированный размер: оверлей читает его из другого потока, поэтому
+    // вектор пересоздавать нельзя.
+    std::array<int, 13> windowCounts{};
+
+    // Клики текущего макро для рисования кружков «на лету» (без проигрывания):
+    // тик, порог окна и игрок. Заполняется в buildHistogram().
+    struct ClickMarkerInfo {
+        int64_t tick = 0;
+        int bucket = 0;      // 0..12, где 12 = «12+»
+        int player = 0;      // 0 = P1, 1 = P2
+    };
+    std::vector<ClickMarkerInfo> markers;
+    bool showClickMarkers = true; // рисовать кружки при обычной игре
+    int windowTotal = 0;
+    double windowAvg = 0.0;
+    int windowMinBucket = 0;
+    int windowMaxBucket = 0;
+    std::string windowComment;        // подробный автокомментарий (оверлей)
+    std::string windowHeadline;       // короткая строка для HUD в уровне
 
     // --- настройки ---
     AnalyzeMode mode = AnalyzeMode::Fast;

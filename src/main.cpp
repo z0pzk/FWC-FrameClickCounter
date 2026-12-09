@@ -27,10 +27,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 using namespace geode::prelude;
 
@@ -39,6 +41,209 @@ using namespace geode::prelude;
 // ---------------------------------------------------------------------------
 
 namespace fwc {
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Кружки-маркеры кликов (в мировых координатах уровня)
+//
+// Как в FB Counter / NaN Counter: в момент клика в его точке появляется
+// кольцо, цвет и число которого зависят от «окна» клика — сколько
+// отрисованных кадров остаётся до следующего клика. Число всегда
+// округляется вниз (0, 1, 2, 3, ...).
+// ---------------------------------------------------------------------------
+
+cocos2d::CCNode* g_markerRoot = nullptr;
+
+// Палитра порогов (0 — максимально точно, 12+ — самое широкое окно).
+cocos2d::ccColor3B windowColor(int bucket) {
+    switch (bucket) {
+        case 0:  return cocos2d::ccc3(255,  86, 138); // розовый
+        case 1:  return cocos2d::ccc3(255, 118,  92); // красно-оранжевый
+        case 2:  return cocos2d::ccc3(255, 198,  72); // оранжевый
+        case 3:  return cocos2d::ccc3(236, 246, 104); // жёлтый
+        case 4:  return cocos2d::ccc3(118, 244, 132); // зелёный
+        case 5:  return cocos2d::ccc3( 92, 242, 206); // бирюзовый
+        case 6:  return cocos2d::ccc3( 96, 226, 255); // голубой
+        case 7:  return cocos2d::ccc3(112, 165, 255); // синий
+        case 8:  return cocos2d::ccc3(198, 154, 255); // фиолетовый
+        case 9:  return cocos2d::ccc3(212, 150, 255);
+        case 10: return cocos2d::ccc3(226, 146, 255);
+        case 11: return cocos2d::ccc3(240, 240, 240); // белый
+        default: return cocos2d::ccc3(199, 219, 240); // 12+ — светло-голубой
+    }
+}
+
+// Корневой узел, в который складываются все маркеры текущей попытки.
+cocos2d::CCNode* markerRoot(GJBaseGameLayer* base) {
+    if (!base || !base->m_objectLayer) return nullptr;
+    if (!g_markerRoot || g_markerRoot->getParent() != base->m_objectLayer) {
+        // Старый контейнер (например, от прошлой попытки/уровня) убираем.
+        if (g_markerRoot) g_markerRoot->removeFromParentAndCleanup(true);
+        g_markerRoot = cocos2d::CCNode::create();
+        g_markerRoot->setID("fwc-click-markers"_spr);
+        base->m_objectLayer->addChild(g_markerRoot, 1000);
+    }
+    return g_markerRoot;
+}
+
+void clearClickMarkers() {
+    if (g_markerRoot) {
+        g_markerRoot->removeFromParentAndCleanup(true);
+        g_markerRoot = nullptr;
+    }
+}
+
+// Кольцо с цифрой слева. Живёт ~6 секунд и плавно исчезает.
+// Число — сколько отрисованных кадров есть на этот клик (округление вниз,
+// 12+ — широкое окно). Как в FB Counter / NaN Counter.
+void spawnClickMarker(GJBaseGameLayer* base, cocos2d::CCPoint pos, int bucket, int labelValue) {
+    auto* root = markerRoot(base);
+    if (!root) return;
+
+    const cocos2d::ccColor3B col = windowColor(bucket);
+    const float diameter = 34.0f;
+
+    cocos2d::CCSprite* ring = cocos2d::CCSprite::createWithSpriteFrameName("d_circle_02_001.png");
+    if (!ring) ring = cocos2d::CCSprite::createWithSpriteFrameName("d_circle_01_001.png");
+    if (ring) {
+        const float texW = std::max(8.0f, ring->getContentSize().width);
+        ring->setPosition(pos);
+        ring->setColor(col);
+        ring->setOpacity(235);
+        ring->setScale(diameter / texW);
+        root->addChild(ring, 1);
+        ring->runAction(cocos2d::CCSequence::create(
+            cocos2d::CCDelayTime::create(6.0f),
+            cocos2d::CCFadeOut::create(0.6f),
+            cocos2d::CCRemoveSelf::create(),
+            nullptr));
+    }
+
+    // Цифра слева от кольца (как в примерах), без иконок и символов.
+    std::string text = (labelValue >= 12) ? "12+" : std::to_string(labelValue);
+    auto* label = cocos2d::CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+    if (label) {
+        label->setAnchorPoint({ 1.0f, 0.5f });
+        label->setPosition({ pos.x - diameter * 0.5f - 4.0f, pos.y });
+        label->setScale(0.46f);
+        label->setColor(col);
+        label->setOpacity(255);
+        root->addChild(label, 2);
+        label->runAction(cocos2d::CCSequence::create(
+            cocos2d::CCDelayTime::create(6.0f),
+            cocos2d::CCFadeOut::create(0.6f),
+            cocos2d::CCRemoveSelf::create(),
+            nullptr));
+    }
+
+    // Не копим тысячи узлов, если запись очень длинная.
+    if (auto* children = root->getChildren()) {
+        while (children->count() > 420) {
+            auto* first = static_cast<cocos2d::CCNode*>(children->objectAtIndex(0));
+            if (!first) break;
+            first->removeFromParentAndCleanup(true);
+        }
+    }
+}
+
+// Переводит «сырые» кадры окна в целочисленный порог: всегда вниз, 12+.
+int framesToBucket(double frames) {
+    if (!(frames >= 0.0)) frames = 0.0;
+    int b = (int)std::floor(frames + 1e-6);
+    return std::clamp(b, 0, 12);
+}
+
+// ---------------------------------------------------------------------------
+// Экранный HUD-список порогов (как в FB/NaN counter): слева столбик
+// «12+: n … 0: n», сверху — комментарий. Живёт только во время
+// проигрывания и обновляется по фактическим кликам.
+// ---------------------------------------------------------------------------
+
+cocos2d::CCNode* g_hudRoot = nullptr;
+cocos2d::CCLabelBMFont* g_hudRows[13] = {};
+cocos2d::CCLabelBMFont* g_hudComment = nullptr;
+int g_liveBuckets[13] = {};
+
+void clearClickHud() {
+    for (auto*& row : g_hudRows) row = nullptr;
+    g_hudComment = nullptr;
+    if (g_hudRoot) {
+        g_hudRoot->removeFromParentAndCleanup(true);
+        g_hudRoot = nullptr;
+    }
+    for (int& v : g_liveBuckets) v = 0;
+}
+
+cocos2d::CCNode* ensureClickHud() {
+    if (g_hudRoot && g_hudRoot->getParent()) return g_hudRoot;
+
+    auto* scene = cocos2d::CCDirector::sharedDirector()->getRunningScene();
+    if (!scene) return nullptr;
+
+    g_hudRoot = cocos2d::CCNode::create();
+    g_hudRoot->setID("fwc-window-hud"_spr);
+    scene->addChild(g_hudRoot, 1005);
+
+    const cocos2d::CCSize win = cocos2d::CCDirector::sharedDirector()->getWinSize();
+    // 13 строк не должны закрывать пол-экрана на низких разрешениях.
+    const float rowStep = std::clamp((win.height - 80.0f) / 13.0f, 12.0f, 20.0f);
+    const float labelScale = std::clamp(rowStep / 20.0f, 0.30f, 0.42f);
+    const float y = win.height - 14.0f;
+    int row = 0;
+    for (int b = 12; b >= 0; --b, ++row) {
+        auto* lbl = cocos2d::CCLabelBMFont::create("0", "bigFont.fnt");
+        lbl->setAnchorPoint({ 0.0f, 1.0f });
+        lbl->setScale(labelScale);
+        lbl->setPosition({ 12.0f, y - row * rowStep });
+        lbl->setColor(windowColor(b));
+        g_hudRoot->addChild(lbl, 1);
+        g_hudRows[b] = lbl;
+    }
+
+    g_hudComment = cocos2d::CCLabelBMFont::create("", "bigFont.fnt");
+    g_hudComment->setAnchorPoint({ 0.5f, 1.0f });
+    g_hudComment->setScale(0.50f);
+    g_hudComment->setPosition({ win.width * 0.5f, win.height - 10.0f });
+    g_hudComment->setColor(cocos2d::ccc3(96, 226, 255));
+    g_hudRoot->addChild(g_hudComment, 2);
+
+    return g_hudRoot;
+}
+
+// Регистрирует клик в live-гистограмме и обновляет HUD.
+void hudAddClick(int bucket, const std::string& comment) {
+    if (!ensureClickHud()) return;
+    bucket = std::clamp(bucket, 0, 12);
+    g_liveBuckets[bucket]++;
+
+    for (int b = 12; b >= 0; --b) {
+        if (!g_hudRows[b]) continue;
+        char txt[32];
+        if (b >= 12) std::snprintf(txt, sizeof(txt), "12+: %d", g_liveBuckets[b]);
+        else std::snprintf(txt, sizeof(txt), "%d: %d", b, g_liveBuckets[b]);
+        g_hudRows[b]->setString(txt);
+    }
+    if (g_hudComment) {
+        g_hudComment->setString(comment.empty() ? " " : comment.c_str());
+    }
+}
+
+// Отправка в игру одного события макро.
+void injectMacroInput(GJBaseGameLayer* base, const MacroInput& in) {
+    if (!base) return;
+    int gameButton = 1; // 1 = jump, 2 = left, 3 = right
+    switch (in.button) {
+        case Button::Jump:  gameButton = 1; break;
+        case Button::Left:  gameButton = 2; break;
+        case Button::Right: gameButton = 3; break;
+        case Button::Up:    gameButton = 1; break;
+        case Button::Down:  gameButton = 1; break;
+    }
+    base->handleButton(in.isDown, gameButton, in.player == PlayerSlot::P1);
+}
+
+} // namespace
 
 Core& Core::get() {
     static Core inst;
@@ -102,10 +307,18 @@ bool Core::loadSelected(std::string& err) {
         cbf.resetLive();
     }
     buildHistogram(); // берёт mtx сам
+    if (autoPlayOnLoad && inLevel) {
+        // Не сбрасываем уровень прямо во время отрисовки UI.
+        Loader::get()->queueInMainThread([] { Core::get().startPlayback(); });
+    }
     return true;
 }
 
 void Core::unload() {
+    playback = false;
+    playCursor = 0;
+    clearClickMarkers();
+    clearClickHud();
     std::lock_guard<std::mutex> g(mtx);
     macroLoaded = false;
     working = Macro{};
@@ -113,6 +326,14 @@ void Core::unload() {
     simValid = false;
     deepStale = false;
     warnings.clear();
+    windowCounts.fill(0);
+    windowTotal = 0;
+    windowAvg = 0.0;
+    windowMinBucket = 0;
+    windowMaxBucket = 0;
+    windowComment.clear();
+    windowHeadline.clear();
+    markers.clear();
 }
 
 bool Core::exportEdited(std::string& outPath, std::string& err) {
@@ -129,6 +350,7 @@ bool Core::exportEdited(std::string& outPath, std::string& err) {
 // ------------------------------------------------------- запись кликов
 
 void Core::startRecording() {
+    if (playback.load()) stopPlayback(); // не пишем собственные инъекции
     {
         std::lock_guard<std::mutex> g(mtx);
         recorded.clear();
@@ -257,10 +479,140 @@ bool Core::saveRecording(std::string& outPath, std::string& err) {
     return true;
 }
 
+// ------------------------------------------------- проигрывание макро
+
+void Core::startPlayback() {
+    if (!inLevel) {
+        lastError = "проигрывание доступно только в уровне";
+        return;
+    }
+    if (!macroLoaded) {
+        lastError = "сначала загрузите макро";
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> g(mtx);
+        playMacro = working;
+    }
+    playMacro.sortInputs(); // инъекция и окна должны идти по времени
+    if (playMacro.inputs.empty()) {
+        lastError = "в макро нет событий";
+        return;
+    }
+
+    playCursor = 0;
+    playBaseTime = -1.0;
+    lastError.clear();
+
+    // Для каждого нажатия заранее считаем, сколько кадров монитора остаётся
+    // до следующего нажатия (по нему красим кружок и пишем цифру).
+    playWindowFrames.assign(playMacro.inputs.size(), 0.0f);
+    double tps = resolvedTps();
+    if (tps < 30.0) tps = 240.0;
+    const double fps = std::clamp(monitorFps, 20.0, 1000.0);
+    const int64_t maxTick = playMacro.maxTick();
+    int64_t nextTick = -1;
+    for (size_t i = playMacro.inputs.size(); i-- > 0;) {
+        const auto& in = playMacro.inputs[i];
+        if (!in.isDown) continue;
+        double frames;
+        if (nextTick < 0) {
+            // Последний клик — до конца макро.
+            frames = (double)std::max<int64_t>(0, maxTick - in.tick) / tps * fps;
+        } else {
+            frames = (double)(nextTick - in.tick) / tps * fps;
+        }
+        playWindowFrames[i] = (float)std::max(0.0, frames);
+        nextTick = in.tick;
+    }
+
+    clearClickMarkers();
+    clearClickHud();
+    playback = true;
+
+    // Сбрасываем уровень на начало. Игру возобновляет игрок кнопкой
+    // «Продолжить» (так не ломаем меню паузы), после чего макро идёт с нуля.
+    if (auto* pl = PlayLayer::get()) {
+        pl->resetLevelFromStart();
+    }
+    log::info("FWC: проигрывание макро начато ({} событий)", playMacro.inputs.size());
+}
+
+void Core::stopPlayback() {
+    const bool wasPlaying = playback.exchange(false);
+    playCursor = 0;
+    playBaseTime = -1.0;
+
+    // Если остановились посреди нажатия — отпускаем кнопки, иначе игрок
+    // может «залипнуть» на удержании.
+    if (wasPlaying) {
+        if (auto* pl = PlayLayer::get()) {
+            for (int btn = 1; btn <= 3; ++btn) {
+                pl->handleButton(false, btn, true);
+                pl->handleButton(false, btn, false);
+            }
+        }
+    }
+
+    clearClickMarkers();
+    clearClickHud();
+    log::info("FWC: проигрывание макро остановлено");
+}
+
+void Core::onPreUpdate(GJBaseGameLayer* base) {
+    if (!base || !playback.load()) return;
+    auto pl = geode::cast::typeinfo_cast<PlayLayer*>(base);
+    if (!pl) return; // проигрываем только в PlayLayer
+    advancePlayback(base);
+}
+
+void Core::advancePlayback(GJBaseGameLayer* base) {
+    if (!base || !playback.load()) return;
+
+    double tps = resolvedTps();
+    if (tps < 30.0) tps = 240.0;
+
+    // Первый кадр после старта — точка отсчёта. Так макро идёт с нуля даже
+    // если игра не успела сбросить levelTime при resetLevelFromStart.
+    if (playBaseTime < 0.0) playBaseTime = base->m_gameState.m_levelTime;
+    const double relTime = std::max(0.0, base->m_gameState.m_levelTime - playBaseTime);
+    const int64_t tick = (int64_t)(relTime * tps);
+
+    while (playCursor < playMacro.inputs.size() &&
+           playMacro.inputs[playCursor].tick <= tick) {
+        const MacroInput& in = playMacro.inputs[playCursor];
+
+        if (in.isDown) {
+            int bucket = 0;
+            int labelValue = 0;
+            if (playCursor < playWindowFrames.size()) {
+                double frames = playWindowFrames[playCursor];
+                if (!(frames >= 0.0)) frames = 0.0;
+                const int floored = (int)std::floor(frames + 1e-6);
+                bucket = std::clamp(floored, 0, 12);
+                labelValue = std::min(floored, 12);
+            }
+            auto* player = (in.player == PlayerSlot::P2) ? base->m_player2 : base->m_player1;
+            if (player) {
+                spawnClickMarker(base, player->getPosition(), bucket, labelValue);
+            }
+            hudAddClick(bucket, windowHeadline.empty() ? windowComment : windowHeadline);
+        }
+
+        injectMacroInput(base, in);
+        ++playCursor;
+    }
+
+    if (playCursor >= playMacro.inputs.size()) {
+        // Все события отправлены — дальше играем без инъекций.
+        playback = false;
+    }
+}
+
 // ------------------------------------------------------------------ анализ
 
 void Core::buildHistogram() {
-    std::vector<int64_t> ticks;
+    std::vector<std::pair<int64_t, int>> clicks; // тик, игрок (0/1)
     std::lock_guard<std::mutex> g(mtx);
     if (!macroLoaded) return;
 
@@ -269,15 +621,106 @@ void Core::buildHistogram() {
     if (useSimClicks) {
         // Medium/Deep: учитываем только «реальные» валидные нажатия
         for (const auto& c : sim.clicks)
-            if (c.isDown && c.real && c.valid) ticks.push_back(c.tick);
+            if (c.isDown && c.real && c.valid)
+                clicks.emplace_back(c.tick, c.player == PlayerSlot::P2 ? 1 : 0);
     } else {
         for (const auto& in : working.inputs)
-            if (in.isDown) ticks.push_back(in.tick);
+            if (in.isDown)
+                clicks.emplace_back(in.tick, in.player == PlayerSlot::P2 ? 1 : 0);
     }
-    std::sort(ticks.begin(), ticks.end());
+    std::stable_sort(clicks.begin(), clicks.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    std::vector<int64_t> ticks;
+    ticks.reserve(clicks.size());
+    for (const auto& c : clicks) ticks.push_back(c.first);
+
     cbf.tpsActual = resolvedTps();
     cbf.monitorFps = std::max(20.0, std::min(1000.0, monitorFps));
     cbf.build(ticks, working.maxTick());
+
+    // ------------------------------------------------------------------
+    // Окна кликов: кадров монитора до следующего нажатия. Число всегда
+    // округляется вниз; 12 — «12 и больше». Это то, что пишется в кружках
+    // при проигрывании/игре и показывается в списке-гистограмме.
+    // ------------------------------------------------------------------
+    windowCounts.fill(0);
+    windowTotal = 0;
+    windowAvg = 0.0;
+    windowMinBucket = 0;
+    windowMaxBucket = 0;
+    windowComment.clear();
+    windowHeadline.clear();
+    markers.clear();
+
+    const double tps = cbf.tpsActual > 1.0 ? cbf.tpsActual : 240.0;
+    const double fps = cbf.monitorFps;
+    const int64_t maxTick = working.maxTick();
+
+    if (!clicks.empty()) {
+        double sum = 0.0;
+        int minBucket = 99, maxBucket = 0;
+        std::vector<double> frameVals;
+        frameVals.reserve(clicks.size());
+        for (size_t i = 0; i < clicks.size(); ++i) {
+            double frames;
+            if (i + 1 < clicks.size()) {
+                frames = (double)(clicks[i + 1].first - clicks[i].first) / tps * fps;
+            } else {
+                // Последний клик — до конца макро (окно считаем открытым).
+                frames = (double)std::max<int64_t>(0, maxTick - clicks[i].first) / tps * fps;
+            }
+            if (!(frames >= 0.0)) frames = 0.0;
+            const int bucket = framesToBucket(frames);
+            windowCounts[bucket]++;
+            sum += frames;
+            frameVals.push_back(frames);
+            minBucket = std::min(minBucket, bucket);
+            maxBucket = std::max(maxBucket, bucket);
+
+            Core::ClickMarkerInfo mi;
+            mi.tick = clicks[i].first;
+            mi.bucket = bucket;
+            mi.player = clicks[i].second;
+            markers.push_back(mi);
+        }
+        windowTotal = (int)clicks.size();
+        windowAvg = sum / (double)clicks.size();
+        windowMinBucket = minBucket;
+        windowMaxBucket = maxBucket;
+
+        // Короткий заголовок-«баннер» (как в FB/NaN counter).
+        if (windowCounts[0] > 0) {
+            windowHeadline = "ЕСТЬ КЛИКИ СТРОГО В ОДИН КАДР (0)";
+        } else if (windowCounts[1] > 0) {
+            windowHeadline = "КЛИКИ ОЧЕНЬ ТОЧНЫЕ: ОКНО 1 КАДР";
+        } else if (windowMinBucket <= 3) {
+            windowHeadline = "ХОРОШАЯ ТОЧНОСТЬ КЛИКОВ";
+        } else if (windowMinBucket <= 6) {
+            windowHeadline = "СРЕДНЯЯ ТОЧНОСТЬ КЛИКОВ";
+        } else {
+            windowHeadline = "ШИРОКИЕ ОКНА КЛИКОВ";
+        }
+
+        // Подробности + перцентили (25–75) для оверлея.
+        std::sort(frameVals.begin(), frameVals.end());
+        const size_t nF = frameVals.size();
+        const double p25 = frameVals[(size_t)((nF - 1) * 0.25)];
+        const double p75 = frameVals[(size_t)((nF - 1) * 0.75)];
+        char buf[220];
+        std::snprintf(buf, sizeof(buf),
+                      "кликов %d • среднее %.1f • 25–75 перцентиль %.0f–%.0f кадр(ов).",
+                      windowTotal, windowAvg, p25, p75);
+        windowComment = buf;
+        if (windowCounts[0] > 0) {
+            windowComment += " Самые точные клики — 0 кадров (строго в тик).";
+        } else if (windowCounts[1] > 0) {
+            windowComment += " Самые точные клики — 1 кадр.";
+        }
+        if (windowCounts[12] > 0) {
+            windowComment += " Есть клики с окном 12+ кадров.";
+        }
+    }
 }
 
 void Core::runAnalysis() {
@@ -397,6 +840,13 @@ void Core::onEnterLevel(PlayLayer* pl) {
 void Core::onReset() {
     cbf.resetLive();
     lastGameTick = -1;
+    // Новая попытка: маркеры прошлой убираем, проигрывание — заново.
+    clearClickMarkers();
+    clearClickHud();
+    if (playback.load()) {
+        playCursor = 0;
+        playBaseTime = -1.0;
+    }
     if (recording.load()) {
         // Новая попытка — запись начинается с чистого листа.
         std::lock_guard<std::mutex> g(mtx);
@@ -415,6 +865,11 @@ void Core::onQuitLevel() {
     inLevel = false;
     levelCaptured = false;
     recording = false; // запись не продолжается вне уровня; данные остаются для сохранения
+    playback = false;
+    playCursor = 0;
+    playBaseTime = -1.0;
+    clearClickMarkers();
+    clearClickHud();
 }
 
 void Core::onFrame(float dt, GJBaseGameLayer* base) {
@@ -426,6 +881,7 @@ void Core::onFrame(float dt, GJBaseGameLayer* base) {
 
     auto pl = geode::cast::typeinfo_cast<PlayLayer*>(base);
     if (!pl) return; // не PlayLayer (редактор и т.п.)
+
     if (!macroLoaded) return;
 
     double tps = resolvedTps();
@@ -446,6 +902,27 @@ void Core::onFrame(float dt, GJBaseGameLayer* base) {
     if (tick < lastGameTick) cbf.resetLive(); // рестарт попытки вне хука
     lastGameTick = tick;
     cbf.onGameTick(tick, n);
+
+    // Кружки кликов при обычной игре (без проигрывания макро): в момент,
+    // когда игрок доходит до тика просчитанного клика, в его точке
+    // появляется кольцо с числом кадров окна. markers перестраивается в
+    // фоновом анализе — копируем нужные записи под мьютексом.
+    if (!playback.load() && showClickMarkers) {
+        std::vector<ClickMarkerInfo> due;
+        {
+            std::lock_guard<std::mutex> g(mtx);
+            auto it = std::lower_bound(markers.begin(), markers.end(), tick,
+                [](const ClickMarkerInfo& m, int64_t t) { return m.tick < t; });
+            for (; it != markers.end() && it->tick == tick; ++it)
+                due.push_back(*it);
+        }
+        for (const auto& m : due) {
+            auto* player = (m.player == 1) ? base->m_player2 : base->m_player1;
+            if (player) {
+                spawnClickMarker(base, player->getPosition(), m.bucket, m.bucket);
+            }
+        }
+    }
 }
 
 } // namespace fwc
@@ -590,8 +1067,14 @@ class $modify(FWCPlayLayer, PlayLayer) {
 
     void onQuit() {
         fwc::Overlay::close();
-        PlayLayer::onQuit();
+        // Сначала снимаем свои узлы (HUD живёт на сцене), потом уже выходим.
         fwc::Core::get().onQuitLevel();
+        PlayLayer::onQuit();
+    }
+
+    void onExit() {
+        fwc::Core::get().onQuitLevel();
+        PlayLayer::onExit();
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -602,6 +1085,7 @@ class $modify(FWCPlayLayer, PlayLayer) {
 
 class $modify(FWCGJBaseGameLayer, GJBaseGameLayer) {
     void update(float dt) {
+        fwc::Core::get().onPreUpdate(this); // инъекция ввода до физики
         GJBaseGameLayer::update(dt);
         fwc::Core::get().onFrame(dt, this);
     }

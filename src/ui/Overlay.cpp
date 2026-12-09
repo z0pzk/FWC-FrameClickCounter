@@ -48,6 +48,26 @@ ImVec4 cbfTone(int cbf) {
     return kOk;
 }
 
+// Цвет порога окна клика (0 — максимально точно, 12+ — широкое окно).
+// Та же палитра, что и у кружков в уровне.
+ImVec4 windowTone(int bucket) {
+    switch (bucket) {
+        case 0:  return ImVec4(1.00f, 0.34f, 0.54f, 1.00f);
+        case 1:  return ImVec4(1.00f, 0.46f, 0.36f, 1.00f);
+        case 2:  return ImVec4(1.00f, 0.78f, 0.28f, 1.00f);
+        case 3:  return ImVec4(0.93f, 0.96f, 0.41f, 1.00f);
+        case 4:  return ImVec4(0.46f, 0.96f, 0.52f, 1.00f);
+        case 5:  return ImVec4(0.36f, 0.95f, 0.81f, 1.00f);
+        case 6:  return ImVec4(0.38f, 0.89f, 1.00f, 1.00f);
+        case 7:  return ImVec4(0.44f, 0.65f, 1.00f, 1.00f);
+        case 8:  return ImVec4(0.78f, 0.60f, 1.00f, 1.00f);
+        case 9:  return ImVec4(0.83f, 0.59f, 1.00f, 1.00f);
+        case 10: return ImVec4(0.89f, 0.57f, 1.00f, 1.00f);
+        case 11: return ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
+        default: return ImVec4(0.78f, 0.86f, 0.94f, 1.00f); // 12+
+    }
+}
+
 // Уникальные метки для виджетов с одинаковым текстом.
 int s_idCounter = 0;
 std::string id(const char* base) {
@@ -344,7 +364,7 @@ void Overlay::draw() {
     ImGui::TextUnformatted("Click Analyzer");
     if (s_titleFont) ImGui::PopFont();
     ImGui::SameLine(0.0f, 12.0f);
-    ImGui::TextDisabled("v1.1");
+    ImGui::TextDisabled("v1.2");
 
     ImGui::TextDisabled("клики между отрисованными кадрами • анализ макро");
 
@@ -445,6 +465,43 @@ void Overlay::draw() {
         ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
         ImGui::TextWrapped("%s", w.c_str());
         ImGui::PopStyleColor();
+    }
+
+    // ------------------------------------------------------------------ проигрывание
+    sectionHeader("Проигрывание макро");
+    if (!core.macroLoaded) {
+        ImGui::TextDisabled("Сначала загрузите макро — затем его можно проиграть в уровне.");
+    } else if (!core.inLevel) {
+        ImGui::TextDisabled("Проигрывание доступно только внутри уровня.");
+    } else {
+        if (core.playback.load()) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58f, 0.20f, 0.20f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.26f, 0.26f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.82f, 0.30f, 0.30f, 1.00f));
+            if (ImGui::Button("■ Остановить проигрывание")) core.stopPlayback();
+            ImGui::PopStyleColor(3);
+            ImGui::SameLine();
+            ImGui::TextColored(kAccent, "играет: %zu / %zu",
+                               core.playCursor, core.playMacro.inputs.size());
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.55f, 0.70f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.66f, 0.84f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccent);
+            if (ImGui::Button("▶ Проиграть с начала", ImVec2(240.0f * scale, 32.0f * scale))) {
+                // Сброс уровня делаем в следующем тике главного потока,
+                // а не внутри отрисовки ImGui.
+                Overlay::close();
+                Loader::get()->queueInMainThread([] {
+                    Core::get().startPlayback();
+                });
+            }
+            ImGui::PopStyleColor(3);
+        }
+        ImGui::Checkbox("авто-проигрыш после загрузки/записи", &core.autoPlayOnLoad);
+        mutedWrapped("Уровень сбрасывается на начало — нажмите «Продолжить», и макро пойдёт с нуля. "
+                     "В точках кликов появляются кружки с числом: это сколько кадров до следующего "
+                     "клика (всегда округляется вниз). Цвет кружка — порог окна: 0 — самый точный "
+                     "клик, 12+ — широкое окно.");
     }
 
     // ------------------------------------------------------------------ запись
@@ -608,6 +665,54 @@ void Overlay::draw() {
         }
     }
 
+    // ------------------------------------------------------- окна кликов
+    sectionHeader("Окна кликов (целые кадры)");
+    ImGui::Checkbox("показывать кружки кликов в уровне", &core.showClickMarkers);
+    if (core.windowTotal == 0) {
+        ImGui::TextDisabled("Нет кликов: загрузите макро и запустите анализ.");
+    } else {
+        // Баннер-комментарий (как в FB/NaN counter): сверху крупный
+        // короткий заголовок, ниже — подробности с перцентилями.
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.09f, 0.11f, 0.14f, 0.92f));
+        ImGui::BeginChild("##win-comment", ImVec2(0, 108.0f * scale),
+                          ImGuiChildFlags_Borders);
+        if (s_titleFont) ImGui::PushFont(s_titleFont, 22.0f);
+        ImGui::TextColored(kAccent, "%s",
+                           core.windowHeadline.empty() ? core.windowComment.c_str()
+                                                       : core.windowHeadline.c_str());
+        if (s_titleFont) ImGui::PopFont();
+        ImGui::TextWrapped("%s", core.windowComment.c_str());
+        ImGui::TextDisabled("Число = кадров до следующего клика при FPS ~%.0f (округление вниз).",
+                            core.monitorFps);
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+
+        // Цветной список порогов сверху вниз: 12, 11, ... 0.
+        if (ImGui::BeginTable("##win-table", 2,
+                              ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings)) {
+            for (int b = 12; b >= 0; --b) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                const ImVec4 col = windowTone(b);
+                char label[16];
+                if (b >= 12) std::snprintf(label, sizeof(label), "12+:");
+                else std::snprintf(label, sizeof(label), "%2d:", b);
+                if (s_titleFont) ImGui::PushFont(s_titleFont, 24.0f);
+                ImGui::TextColored(col, "%s", label);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, 1.00f), "%d", core.windowCounts[b]);
+                if (s_titleFont) ImGui::PopFont();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("кликов: %d • среднее окно %.2f • мин %d / макс %d кадр(ов)",
+                            core.windowTotal, core.windowAvg,
+                            core.windowMinBucket, core.windowMaxBucket);
+        if (core.monitorFps > 1.0) {
+            ImGui::TextDisabled("1 кадр ~ %.2f мс при ~%.0f FPS", 1000.0 / core.monitorFps, core.monitorFps);
+        }
+    }
+
     // ------------------------------------------------------------------ редактор
     if (core.macroLoaded) {
         sectionHeader("Редактор кликов (правки в рабочей копии)");
@@ -747,7 +852,7 @@ void Overlay::draw() {
     if (ImGui::Button("Закрыть", ImVec2(-1.0f, 0.0f))) {
         Overlay::close();
     }
-    ImGui::TextDisabled("FWC • v1.1 • кнопка «CBF» в меню паузы");
+    ImGui::TextDisabled("FWC • v1.2 • кнопка «CBF» в меню паузы");
 
     ImGui::End();
     if (!open) Overlay::close();

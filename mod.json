@@ -6,9 +6,9 @@
     },
     "id": "fwc.frame-click-counter",
     "name": "FWC Frame Click Counter",
-    "version": "v1.1.0",
+    "version": "v1.2.0",
     "developer": "FWC",
-    "description": "CBF analyzer: clicks between rendered frames from macros (FB Counter analog) with a click editor. Wishlist .json / XD Bot .gbot.",
+    "description": "CBF analyzer: click windows between rendered frames from macros (FB Counter / NaN Counter analog), in-level click circles with frame numbers, macro playback and recording, click editor. Silicate .slc / Wishlist .json / XD Bot .gbot.",
     "tags": ["utility", "gameplay"],
     "resources": {
         "files": [
