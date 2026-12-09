@@ -344,7 +344,7 @@ void Overlay::draw() {
     ImGui::TextUnformatted("Click Analyzer");
     if (s_titleFont) ImGui::PopFont();
     ImGui::SameLine(0.0f, 12.0f);
-    ImGui::TextDisabled("v1.0");
+    ImGui::TextDisabled("v1.1");
 
     ImGui::TextDisabled("клики между отрисованными кадрами • анализ макро");
 
@@ -357,6 +357,10 @@ void Overlay::draw() {
     if (core.cbf.maxCBF > 0) {
         ImGui::SameLine(0.0f, 16.0f);
         ImGui::TextColored(cbfTone(core.cbf.maxCBF), "CBF max %d", core.cbf.maxCBF);
+    }
+    if (core.recording.load()) {
+        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::TextColored(kDanger, "● REC");
     }
 
     // ------------------------------------------------------------------ карточки CBF
@@ -414,10 +418,12 @@ void Overlay::draw() {
     mutedWrapped("Папка: %s", MacroManager::macrosDir().string().c_str());
 
     ImGui::BeginChild(id("files").c_str(), ImVec2(0, 104.0f * scale), ImGuiChildFlags_Borders);
-    if (core.available.empty()) ImGui::TextDisabled("  .json / .gbot / .mhr файлов не найдено");
+    if (core.available.empty()) ImGui::TextDisabled("  .slc / .json / .gbot / .mhr файлов не найдено");
     for (int i = 0; i < (int)core.available.size(); ++i) {
         bool sel = (i == core.selectedFile);
-        if (ImGui::Selectable(core.available[i].name.c_str(), &sel)) core.selectedFile = i;
+        std::string label = core.available[i].name;
+        if (!core.available[i].source.empty()) label += "  [" + core.available[i].source + "]";
+        if (ImGui::Selectable(label.c_str(), &sel)) core.selectedFile = i;
         ImGui::SameLine();
         ImGui::TextDisabled(".%s", core.available[i].ext.c_str());
     }
@@ -439,6 +445,58 @@ void Overlay::draw() {
         ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
         ImGui::TextWrapped("%s", w.c_str());
         ImGui::PopStyleColor();
+    }
+
+    // ------------------------------------------------------------------ запись
+    sectionHeader("Запись макроса");
+    if (!core.inLevel) {
+        ImGui::TextDisabled("Запись доступна в уровне: зайдите в уровень, поставьте паузу и откройте CBF.");
+    } else {
+        static std::string s_saveMessage;
+
+        if (!core.recording.load()) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58f, 0.18f, 0.18f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.24f, 0.24f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.82f, 0.28f, 0.28f, 1.00f));
+            if (ImGui::Button("● Начать запись кликов")) {
+                core.startRecording();
+                s_saveMessage.clear();
+            }
+            ImGui::PopStyleColor(3);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.64f, 0.20f, 0.20f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.26f, 0.26f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.90f, 0.30f, 0.30f, 1.00f));
+            if (ImGui::Button("■ Остановить запись")) core.stopRecording();
+            ImGui::PopStyleColor(3);
+            ImGui::SameLine();
+            ImGui::TextColored(kDanger, "REC  событий: %zu  тик: %lld",
+                               core.recorded.size(), (long long)core.recordLastTick);
+        }
+
+        if (!core.recorded.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Сохранить запись")) {
+                std::string outPath, err;
+                if (core.saveRecording(outPath, err)) {
+                    s_saveMessage = "Сохранено: " + outPath;
+                } else {
+                    s_saveMessage = "Ошибка записи: " + err;
+                }
+            }
+            if (!core.levelName.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("уровень: %s", core.levelName.c_str());
+            }
+        }
+
+        mutedWrapped("Пишутся все клики, проходящие через игру: обычные, от бота и из реплея "
+                     "(handleButton + pushButton). Запись идёт и при закрытом оверлее; при "
+                     "рестарте попытки она очищается и начинается заново. Сохранение — "
+                     "в свою папку macros в формате Wishlist JSON.");
+        if (!s_saveMessage.empty()) {
+            ImGui::TextColored(kOk, "%s", s_saveMessage.c_str());
+        }
     }
 
     // ------------------------------------------------------------------ TPS
@@ -689,7 +747,7 @@ void Overlay::draw() {
     if (ImGui::Button("Закрыть", ImVec2(-1.0f, 0.0f))) {
         Overlay::close();
     }
-    ImGui::TextDisabled("FWC • v1.0 • кнопка «CBF» в меню паузы");
+    ImGui::TextDisabled("FWC • v1.1 • кнопка «CBF» в меню паузы");
 
     ImGui::End();
     if (!open) Overlay::close();

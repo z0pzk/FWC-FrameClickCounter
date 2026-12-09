@@ -14,14 +14,17 @@ public:
     struct MacroFile {
         std::string name;        // отображаемое имя
         std::filesystem::path path;
-        std::string ext;         // "json" / "gbot" / "mhr"
+        std::string ext;         // "json" / "gbot" / "mhr" / "slc" / ...
+        std::string source;      // "FWC" / "Silicate" / ...
     };
 
-    // <saveDir>/macros — там лежат макро, оттуда же экспортируются правки
+    // <saveDir>/macros — там лежат макро, оттуда же экспортируются правки.
+    // Дополнительно сканируются реплеи Silicate (geode-persistent/peony.silicate).
     static std::filesystem::path macrosDir();
     static std::vector<MacroFile> scanMacros();
 
-    // Загрузка файла в общий формат (Wishlist .json приоритетен, .gbot, .mhr — мягко)
+    // Загрузка файла в общий формат (Silicate .slc, Wishlist .json, XD Bot .gbot,
+    // .mhr — мягко).
     static bool loadFile(const std::filesystem::path& path, Macro& out,
                          std::string& err, std::vector<std::string>& warnings);
 

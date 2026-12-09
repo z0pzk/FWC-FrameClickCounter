@@ -5,12 +5,15 @@
 
 #include "Core.h"
 #include "ui/Overlay.h"
+#include "macro/WishlistParser.h"
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/binding/GJBaseGameLayer.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/binding/LevelSettingsObject.hpp>
 #include <Geode/binding/PauseLayer.hpp>
@@ -22,7 +25,11 @@
 #include <imgui-cocos.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 
 using namespace geode::prelude;
@@ -66,19 +73,21 @@ bool Core::loadSelected(std::string& err) {
     if (!MacroManager::loadFile(available[selectedFile].path, m, err, w))
         return false;
 
-    std::lock_guard<std::mutex> g(mtx);
-    original = std::move(m);
-    working = original;
-    macroLoaded = true;
-    workingDirty = false;
-    simValid = false;
-    deepStale = false;
-    sim = SimResult{};
-    warnings = std::move(w);
-    if (working.meta.tpsFromHeader) manualTps = working.meta.tps;
-    mode = AnalyzeMode::Fast;
-    cbf.resetLive();
-    buildHistogram();
+    {
+        std::lock_guard<std::mutex> g(mtx);
+        original = std::move(m);
+        working = original;
+        macroLoaded = true;
+        workingDirty = false;
+        simValid = false;
+        deepStale = false;
+        sim = SimResult{};
+        warnings = std::move(w);
+        if (working.meta.tpsFromHeader) manualTps = working.meta.tps;
+        mode = AnalyzeMode::Fast;
+        cbf.resetLive();
+    }
+    buildHistogram(); // берёт mtx сам
     return true;
 }
 
@@ -100,6 +109,137 @@ bool Core::exportEdited(std::string& outPath, std::string& err) {
     if (!MacroManager::exportWorking(working, outPath, err))
         return false;
     workingDirty = false;
+    return true;
+}
+
+// ------------------------------------------------------- запись кликов
+
+void Core::startRecording() {
+    {
+        std::lock_guard<std::mutex> g(mtx);
+        recorded.clear();
+        recordLastTick = 0;
+        std::memset(m_recState, 0, sizeof(m_recState));
+    }
+    recording = true;
+    lastError.clear();
+    log::info("FWC: запись кликов начата");
+}
+
+void Core::stopRecording() {
+    recording = false;
+    size_t count = 0;
+    {
+        std::lock_guard<std::mutex> g(mtx);
+        count = recorded.size();
+    }
+    log::info("FWC: запись кликов остановлена ({} событий)", count);
+}
+
+void Core::recordButton(int playerIndex, int button, bool down, double levelTime) {
+    if (!recording.load()) return;
+    if (playerIndex < 0 || playerIndex > 1 || button < 1 || button > 3) return;
+
+    Button btn = Button::Jump;
+    switch (button) {
+        case 1: btn = Button::Jump; break;
+        case 2: btn = Button::Left; break;
+        case 3: btn = Button::Right; break;
+    }
+
+    std::lock_guard<std::mutex> g(mtx);
+    if (m_recState[playerIndex][button] == down) return;
+    m_recState[playerIndex][button] = down;
+
+    int64_t tick = (int64_t)std::llround(std::max(0.0, levelTime) * 240.0);
+    if (!recorded.empty() && tick < recorded.back().tick) {
+        tick = recorded.back().tick; // защита от скачков времени
+    }
+    recorded.push_back({
+        tick,
+        btn,
+        down,
+        playerIndex == 1 ? PlayerSlot::P2 : PlayerSlot::P1
+    });
+    recordLastTick = tick;
+}
+
+void Core::onGameButton(bool down, int button, bool isPlayer1, double levelTime) {
+    recordButton(isPlayer1 ? 0 : 1, button, down, levelTime);
+}
+
+void Core::onPlayerButton(PlayerObject* player, int button, bool down) {
+    if (!inLevel || !player) return;
+    auto* pl = PlayLayer::get();
+    if (!pl) return;
+    const bool isP2 = (player == pl->m_player2);
+    recordButton(isP2 ? 1 : 0, button, down, pl->m_gameState.m_levelTime);
+}
+
+bool Core::saveRecording(std::string& outPath, std::string& err) {
+    err.clear();
+    outPath.clear();
+
+    std::vector<MacroInput> inputs;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> g(mtx);
+        inputs = recorded;
+        name = levelName;
+    }
+    if (inputs.empty()) {
+        err = "запись пуста — включите запись, поиграйте и остановите её";
+        return false;
+    }
+
+    Macro macro;
+    macro.meta.formatName = "FWC запись (Wishlist json)";
+    macro.meta.tps = 240.0;
+    macro.meta.tpsFromHeader = true;
+    macro.meta.levelName = name;
+    macro.inputs = std::move(inputs);
+    macro.sortInputs();
+
+    // Имя файла — только безопасные ASCII-символы (кириллица в пути уже есть).
+    std::string safe;
+    for (unsigned char c : name) {
+        if (std::isalnum(c) || c == '_' || c == '-' || c == ' ') safe.push_back((char)c);
+    }
+    if (safe.empty()) safe = "Level";
+
+    auto dir = MacroManager::macrosDir();
+    std::filesystem::path out = dir / (safe + "_rec.json");
+    for (int i = 2; std::filesystem::exists(out) && i < 999; ++i) {
+        out = dir / (safe + "_rec_" + std::to_string(i) + ".json");
+    }
+
+    std::ofstream f(out, std::ios::binary | std::ios::trunc);
+    if (!f) {
+        err = "не удалось создать " + out.string();
+        return false;
+    }
+    f << WishlistParser::serialize(macro);
+    f.close();
+    if (!f.good()) {
+        err = "ошибка записи файла " + out.string();
+        return false;
+    }
+
+    outPath = out.string();
+    lastError.clear();
+
+    // Сразу подхватываем сохранённый файл, чтобы можно было анализировать.
+    refreshList();
+    for (int i = 0; i < (int)available.size(); ++i) {
+        if (available[i].path == out) {
+            selectedFile = i;
+            std::string loadErr;
+            loadSelected(loadErr);
+            break;
+        }
+    }
+
+    log::info("FWC: запись сохранена в {}", outPath);
     return true;
 }
 
@@ -145,11 +285,13 @@ void Core::runAnalysis() {
             }
             Simulator s;
             s.setLevel(level);
-            std::lock_guard<std::mutex> g(mtx);
-            sim = s.run(working, resolvedTps(), SimMode::Medium, false);
-            simValid = true;
-            deepStale = false;
-            buildHistogram();
+            {
+                std::lock_guard<std::mutex> g(mtx);
+                sim = s.run(working, resolvedTps(), SimMode::Medium, false);
+                simValid = true;
+                deepStale = false;
+            }
+            buildHistogram(); // берёт mtx сам
             break;
         }
 
@@ -227,11 +369,27 @@ void Core::onEnterLevel(PlayLayer* pl) {
     lastGameTick = -1;
     cbf.resetLive();
     m_avgDt = 1.0 / 60.0;
+    if (pl && pl->m_level) {
+        levelName = std::string(pl->m_level->m_levelName);
+    }
+    if (!recording.load()) {
+        // Новая сессия уровня: старые (несохранённые) записи не тащим дальше.
+        recorded.clear();
+        recordLastTick = 0;
+        std::memset(m_recState, 0, sizeof(m_recState));
+    }
 }
 
 void Core::onReset() {
     cbf.resetLive();
     lastGameTick = -1;
+    if (recording.load()) {
+        // Новая попытка — запись начинается с чистого листа.
+        std::lock_guard<std::mutex> g(mtx);
+        recorded.clear();
+        recordLastTick = 0;
+        std::memset(m_recState, 0, sizeof(m_recState));
+    }
 }
 
 void Core::onDeath() {
@@ -242,6 +400,7 @@ void Core::onDeath() {
 void Core::onQuitLevel() {
     inLevel = false;
     levelCaptured = false;
+    recording = false; // запись не продолжается вне уровня; данные остаются для сохранения
 }
 
 void Core::onFrame(float dt, GJBaseGameLayer* base) {
@@ -431,6 +590,27 @@ class $modify(FWCGJBaseGameLayer, GJBaseGameLayer) {
     void update(float dt) {
         GJBaseGameLayer::update(dt);
         fwc::Core::get().onFrame(dt, this);
+    }
+
+    void handleButton(bool down, int button, bool isPlayer1) {
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+        fwc::Core::get().onGameButton(down, button, isPlayer1, m_gameState.m_levelTime);
+    }
+};
+
+// Фолбэк-захват: некоторые боты (и xdBot/Silicate при воспроизведении) меняют
+// состояние игрока напрямую, минуя handleButton. Ловим фактическое нажатие.
+class $modify(FWCPlayerObject, PlayerObject) {
+    bool pushButton(PlayerButton button) {
+        const bool result = PlayerObject::pushButton(button);
+        fwc::Core::get().onPlayerButton(this, (int)button, true);
+        return result;
+    }
+
+    bool releaseButton(PlayerButton button) {
+        const bool result = PlayerObject::releaseButton(button);
+        fwc::Core::get().onPlayerButton(this, (int)button, false);
+        return result;
     }
 };
 

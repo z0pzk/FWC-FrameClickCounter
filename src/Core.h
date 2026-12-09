@@ -17,6 +17,7 @@
 
 class GJBaseGameLayer;
 class PlayLayer;
+class PlayerObject;
 
 namespace fwc {
 
@@ -40,6 +41,21 @@ public:
     bool loadSelected(std::string& err);
     void unload();
     bool exportEdited(std::string& outPath, std::string& err);
+
+    // --- запись кликов (обычных и от бота) ---
+    std::atomic<bool> recording{false};
+    std::vector<MacroInput> recorded;
+    std::string levelName;
+    int64_t recordLastTick = 0;
+
+    void startRecording();
+    void stopRecording();
+    bool saveRecording(std::string& outPath, std::string& err);
+
+    // Точки захвата ввода: handleButton (основной вход) и
+    // PlayerObject::pushButton/releaseButton (фолбэк для инъекций ботов).
+    void onGameButton(bool down, int button, bool isPlayer1, double levelTime);
+    void onPlayerButton(PlayerObject* player, int button, bool down);
 
     // --- настройки ---
     AnalyzeMode mode = AnalyzeMode::Fast;
@@ -83,9 +99,12 @@ private:
     Core() = default;
     ~Core();
     void startDeepBackground();
+    void recordButton(int playerIndex, int button, bool down, double levelTime);
 
     std::thread m_deepThread;
     double m_avgDt = 1.0 / 60.0;
+    // Последнее записанное состояние по (игрок, кнопка); 1..3 = jump/left/right.
+    bool m_recState[2][4] = {};
 };
 
 } // namespace fwc
