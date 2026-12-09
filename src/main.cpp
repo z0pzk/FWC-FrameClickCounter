@@ -596,7 +596,7 @@ void Core::advancePlayback(GJBaseGameLayer* base) {
             if (player) {
                 spawnClickMarker(base, player->getPosition(), bucket, labelValue);
             }
-            hudAddClick(base, bucket, windowHeadline.empty() ? windowComment : windowHeadline);
+            hudAddClick(base, bucket, windowHeadline.empty() ? "CLICK WINDOWS" : windowHeadline);
         }
 
         injectMacroInput(base, in);
@@ -689,17 +689,18 @@ void Core::buildHistogram() {
         windowMinBucket = minBucket;
         windowMaxBucket = maxBucket;
 
-        // Короткий заголовок-«баннер» (как в FB/NaN counter).
+        // Короткий заголовок-«баннер» (как в FB/NaN counter). Только ASCII:
+        // bigFont.fnt в игре не содержит кириллицы.
         if (windowCounts[0] > 0) {
-            windowHeadline = "ЕСТЬ КЛИКИ СТРОГО В ОДИН КАДР (0)";
+            windowHeadline = "CLICKS STRICT TO 1 FRAME (0)";
         } else if (windowCounts[1] > 0) {
-            windowHeadline = "КЛИКИ ОЧЕНЬ ТОЧНЫЕ: ОКНО 1 КАДР";
+            windowHeadline = "VERY PRECISE CLICKS: 1 FRAME";
         } else if (windowMinBucket <= 3) {
-            windowHeadline = "ХОРОШАЯ ТОЧНОСТЬ КЛИКОВ";
+            windowHeadline = "GOOD CLICK PRECISION";
         } else if (windowMinBucket <= 6) {
-            windowHeadline = "СРЕДНЯЯ ТОЧНОСТЬ КЛИКОВ";
+            windowHeadline = "MEDIUM CLICK PRECISION";
         } else {
-            windowHeadline = "ШИРОКИЕ ОКНА КЛИКОВ";
+            windowHeadline = "WIDE CLICK WINDOWS";
         }
 
         // Подробности + перцентили (25–75) для оверлея.
