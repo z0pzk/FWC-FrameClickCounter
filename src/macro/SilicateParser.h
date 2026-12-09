@@ -2,9 +2,10 @@
 // Парсер реплеев Silicate (peony.silicate): .slc / .slc2 / .slc3.
 //
 // Поддерживаются:
-//   * SLC3 (SLC3RPLY): meta-блок с TPS + RLE-атомы действий;
-//   * SLC2 / SLC1: старый формат [tps][meta][count][packed...] и
-//     [tps][count][{frame,state}...].
+//   * SLC3 (SLC3RPLY): meta-блок с TPS, атомы действий с Input/Repeat/Special
+//     секциями (сжатие RLE по блокам);
+//   * SLC2 (SILL ... EOM): блобы входов;
+//   * SLC1: [tps][count][packed] без магии.
 //
 // Тики сохраняются в пространстве TPS записи (без пересчёта в 240), как и
 // остальные макро в моде.

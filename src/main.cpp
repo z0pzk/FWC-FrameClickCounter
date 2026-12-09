@@ -73,6 +73,20 @@ bool Core::loadSelected(std::string& err) {
     if (!MacroManager::loadFile(available[selectedFile].path, m, err, w))
         return false;
 
+    // Флаг P1/P2 в Silicate-реплеях разных версий трактуется по-разному
+    // (часть писателей ставит его на первого игрока, часть — на второго).
+    // В одиночном уровне второго игрока нет, поэтому все клики — P1.
+    if (levelCaptured && !level.twoPlayer) {
+        size_t p2 = 0;
+        for (const auto& in : m.inputs) {
+            if (in.player == PlayerSlot::P2) ++p2;
+        }
+        if (p2 > 0) {
+            for (auto& in : m.inputs) in.player = PlayerSlot::P1;
+            w.push_back("макро: клики P2 переведены в P1 (одиночный уровень)");
+        }
+    }
+
     {
         std::lock_guard<std::mutex> g(mtx);
         original = std::move(m);
