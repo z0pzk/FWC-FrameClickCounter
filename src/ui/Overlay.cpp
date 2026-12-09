@@ -79,7 +79,7 @@ void Overlay::draw() {
             std::string err;
             if (!core.loadSelected(err)) core.lastError = err;
         }
-        ImGui::BeginChild(id("files"), ImVec2(0, 84), ImGuiChildFlags_Borders);
+        ImGui::BeginChild(id("files").c_str(), ImVec2(0, 84), ImGuiChildFlags_Borders);
         if (core.available.empty()) ImGui::TextDisabled("  .json/.gbot/.mhr файлов не найдено");
         for (int i = 0; i < (int)core.available.size(); ++i) {
             bool sel = (i == core.selectedFile);
@@ -189,7 +189,7 @@ void Overlay::draw() {
 
         if (selected >= (int)core.working.inputs.size()) selected = core.working.inputs.empty() ? -1 : (int)core.working.inputs.size() - 1;
 
-        ImGui::BeginChild(id("clicks"), ImVec2(0, 180), ImGuiChildFlags_Borders);
+        ImGui::BeginChild(id("clicks").c_str(), ImVec2(0, 180), ImGuiChildFlags_Borders);
         {
             const auto& ins = core.working.inputs;
             int lo = 0, hi = (int)ins.size();
