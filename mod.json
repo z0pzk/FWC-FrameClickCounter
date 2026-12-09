@@ -1,14 +1,20 @@
 {
     "geode": "5.11.2",
     "gd": {
-    "win": "2.2081",
-    "android": "2.2081"
+        "win": "2.2081",
+        "android": "2.2081"
     },
     "id": "fwc.frame-click-counter",
     "name": "FWC Frame Click Counter",
     "version": "v1.0.0",
     "developer": "FWC",
-    "description": "CBF analyzer: clicks between rendered frames from macros (FB Counter analog) with a click editor. Wishlist .json / XD Bot .gbot. bebeeebebe",
+    "description": "CBF analyzer: clicks between rendered frames from macros (FB Counter analog) with a click editor. Wishlist .json / XD Bot .gbot.",
     "tags": ["utility", "gameplay"],
+    "resources": {
+        "files": [
+            "resources/Roboto-Regular.ttf",
+            "resources/Roboto-LICENSE.txt"
+        ]
+    },
     "dependencies": []
 }

@@ -46,7 +46,6 @@ public:
     double manualTps = 240.0;     // ручное поле TPS
     double monitorFps = 60.0;     // оценка FPS по dt
     bool deepCrossCheck = true;   // Deep: кросс-проверка 240 TPS
-    bool showOverlay = true;
 
     double resolvedTps() const;   // manualTps > TPS из заголовка макро > 240
 

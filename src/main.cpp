@@ -8,10 +8,12 @@
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/binding/GJBaseGameLayer.hpp>
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/binding/LevelSettingsObject.hpp>
+#include <Geode/binding/PauseLayer.hpp>
 #include <Geode/binding/PlayLayer.hpp>
 #include <Geode/binding/PlayerObject.hpp>
 #include <Geode/Enums.hpp>
@@ -414,6 +416,7 @@ class $modify(FWCPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        fwc::Overlay::close();
         PlayLayer::onQuit();
         fwc::Core::get().onQuitLevel();
     }
@@ -432,12 +435,98 @@ class $modify(FWCGJBaseGameLayer, GJBaseGameLayer) {
 };
 
 // ---------------------------------------------------------------------------
+// Меню паузы: кнопка «CBF» (как у игровых настроек) открывает оверлей.
+// ---------------------------------------------------------------------------
+
+class $modify(FWCPauseLayer, PauseLayer) {
+    CCNode* makeAnalyzerIcon() {
+        auto* bg = CCScale9Sprite::create("GJ_button_02.png");
+        bg->setContentSize({ 34.0f, 34.0f });
+
+        auto* label = CCLabelBMFont::create("CBF", "bigFont.fnt");
+        label->setScale(0.38f);
+        label->setPosition({ 17.0f, 17.0f });
+        bg->addChild(label, 1);
+        return bg;
+    }
+
+    void onOpenAnalyzer(CCObject*) {
+        fwc::Overlay::open();
+    }
+
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        Ref<PauseLayer> selfRef = this;
+        Loader::get()->queueInMainThread([selfRef]() {
+            auto* self = static_cast<FWCPauseLayer*>(selfRef.data());
+            if (!self || !self->getParent()) return;
+            if (self->getChildByID("fwc-analyzer-button"_spr)) return;
+
+            auto* btn = CCMenuItemSpriteExtra::create(
+                self->makeAnalyzerIcon(),
+                self,
+                menu_selector(FWCPauseLayer::onOpenAnalyzer)
+            );
+            btn->setID("fwc-analyzer-button"_spr);
+
+            if (auto* leftMenu = self->getChildByID("left-button-menu")) {
+                leftMenu->addChild(btn);
+                leftMenu->updateLayout();
+                return;
+            }
+            if (auto* rightMenu = self->getChildByID("right-button-menu")) {
+                rightMenu->addChild(btn);
+                rightMenu->updateLayout();
+                return;
+            }
+
+            auto winSize = CCDirector::sharedDirector()->getWinSize();
+            auto* menu = CCMenu::create();
+            menu->setPosition({ 0.0f, 0.0f });
+            btn->setPosition({ 34.0f, winSize.height - 96.0f });
+            menu->addChild(btn);
+            self->addChild(menu, 50);
+        });
+    }
+
+    void onResume(CCObject* sender) {
+        fwc::Overlay::close();
+        PauseLayer::onResume(sender);
+    }
+
+    void onRestart(CCObject* sender) {
+        fwc::Overlay::close();
+        PauseLayer::onRestart(sender);
+    }
+
+    void onQuit(CCObject* sender) {
+        fwc::Overlay::close();
+        PauseLayer::onQuit(sender);
+    }
+};
+
+// ---------------------------------------------------------------------------
 $on_mod(Loaded) {
     fwc::Core::get().refreshList();
 
-    ImGuiCocos::get().setup([] {}).draw([] {
+    auto& imgui = ImGuiCocos::get();
+    imgui.draw([] {
         fwc::Overlay::draw();
     });
+
+    // Если ImGui уже инициализирован другим модом, setup() не вызовет колбэк —
+    // применяем стиль/шрифт напрямую. Иначе регистрируем колбэк инициализации.
+    if (imgui.isInitialized()) {
+        fwc::Overlay::setup();
+    } else {
+        imgui.setup([] {
+            fwc::Overlay::setup();
+        });
+    }
+
+    // Оверлей скрыт до нажатия «CBF» в меню паузы.
+    fwc::Overlay::close();
 
     log::info("FWC Frame Click Counter загружен");
 }

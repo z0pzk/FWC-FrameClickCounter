@@ -3,15 +3,50 @@
 #include "../editor/ClickEditor.h"
 #include "../macro/MacroManager.h"
 
+#include <Geode/Geode.hpp>
+#include <Geode/utils/file.hpp>
 #include <imgui-cocos.hpp>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <string>
+#include <utility>
 #include <vector>
+
+using namespace geode::prelude;
 
 namespace fwc {
 
 namespace {
+
+// ---------------------------------------------------------------------------
+// Состояние и оформление
+// ---------------------------------------------------------------------------
+
+bool s_open = false;
+bool s_centerNext = false;
+bool s_fontFallback = false;
+
+ImFont* s_bodyFont = nullptr;
+ImFont* s_titleFont = nullptr;
+float s_appliedScale = 1.0f;
+
+// Палитра: тёмная панель с бирюзовым акцентом (в тон кнопке в паузе).
+const ImVec4 kAccent = ImVec4(0.33f, 0.79f, 0.98f, 1.00f);
+const ImVec4 kOk = ImVec4(0.38f, 0.87f, 0.55f, 1.00f);
+const ImVec4 kWarn = ImVec4(0.98f, 0.76f, 0.32f, 1.00f);
+const ImVec4 kDanger = ImVec4(0.97f, 0.42f, 0.42f, 1.00f);
+const ImVec4 kMuted = ImVec4(0.55f, 0.61f, 0.70f, 1.00f);
+
+ImVec4 cbfTone(int cbf) {
+    if (cbf >= 4) return kDanger;
+    if (cbf >= 2) return kWarn;
+    return kOk;
+}
 
 // Уникальные метки для виджетов с одинаковым текстом.
 int s_idCounter = 0;
@@ -21,7 +56,20 @@ std::string id(const char* base) {
     return std::string(base) + buf;
 }
 
-void textWarn(const char* fmt, ...) { /* не используется */ }
+void sectionHeader(const char* label) {
+    ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+    ImGui::SeparatorText(label);
+    ImGui::PopStyleColor();
+}
+
+void mutedWrapped(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+    ImGui::TextWrappedV(fmt, args);
+    ImGui::PopStyleColor();
+    va_end(args);
+}
 
 // Гистограмма -> ~N бакетов для ImGui::PlotHistogram
 void fillBuckets(const std::vector<FrameCBF>& frames, std::vector<float>& out, int maxCBF) {
@@ -40,146 +88,471 @@ void fillBuckets(const std::vector<FrameCBF>& frames, std::vector<float>& out, i
     }
 }
 
+// ---------------------------------------------------------------------------
+// Шрифт с кириллицей
+// ---------------------------------------------------------------------------
+
+ImVector<ImWchar> buildGlyphRanges() {
+    ImFontGlyphRangesBuilder builder;
+    builder.AddRanges(ImGui::GetIO().Fonts->GetGlyphRangesCyrillic());
+
+    // Кириллица + типографика и символы, которые встречаются в интерфейсе.
+    static const ImWchar extra[] = {
+        0x2010, 0x203A, // дефисы, тире, кавычки, многоточие
+        0x2116, 0x2117, // №, знак охраны
+        0x2190, 0x2199, // стрелки
+        0x2200, 0x22FF, // математика
+        0x2500, 0x25FF, // рамки и геометрические фигуры
+        0
+    };
+    builder.AddRanges(extra);
+
+    ImVector<ImWchar> out;
+    builder.BuildRanges(&out);
+    return out;
+}
+
+ImFont* addFontFromMemory(std::vector<uint8_t>& bytes, float size, const ImWchar* ranges) {
+    if (bytes.empty()) return nullptr;
+
+    ImFontConfig cfg;
+    cfg.OversampleH = 2;
+    cfg.OversampleV = 2;
+    cfg.PixelSnapH = false;
+    cfg.RasterizerMultiply = 1.05f;
+    // Буфер живёт в статической переменной: шрифт может перестраиваться.
+    cfg.FontDataOwnedByAtlas = false;
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+        bytes.data(), (int)bytes.size(), size, &cfg, ranges);
+}
+
+std::vector<std::filesystem::path> fontCandidates() {
+    std::vector<std::filesystem::path> candidates;
+
+    if (auto* mod = Mod::get()) {
+        candidates.push_back(mod->getResourcesDir() / "Roboto-Regular.ttf");
+    }
+
+#if defined(GEODE_IS_WINDOWS)
+    candidates.emplace_back("C:/Windows/Fonts/segoeui.ttf");
+    candidates.emplace_back("C:/Windows/Fonts/arial.ttf");
+    candidates.emplace_back("C:/Windows/Fonts/calibri.ttf");
+#elif defined(GEODE_IS_ANDROID)
+    candidates.emplace_back("/system/fonts/Roboto-Regular.ttf");
+    candidates.emplace_back("/system/fonts/NotoSans-Regular.ttf");
+#elif defined(GEODE_IS_MACOS) || defined(GEODE_IS_IOS)
+    candidates.emplace_back("/System/Library/Fonts/Supplemental/Arial.ttf");
+    candidates.emplace_back("/System/Library/Fonts/Helvetica.ttc");
+#endif
+
+    return candidates;
+}
+
+void setupStyle() {
+    ImGui::StyleColorsDark();
+    auto& style = ImGui::GetStyle();
+
+    style.WindowPadding = ImVec2(16, 14);
+    style.FramePadding = ImVec2(10, 6);
+    style.ItemSpacing = ImVec2(9, 7);
+    style.ItemInnerSpacing = ImVec2(6, 6);
+    style.WindowRounding = 12.0f;
+    style.ChildRounding = 8.0f;
+    style.FrameRounding = 6.0f;
+    style.PopupRounding = 8.0f;
+    style.ScrollbarRounding = 8.0f;
+    style.GrabRounding = 6.0f;
+    style.TabRounding = 6.0f;
+    style.WindowBorderSize = 1.0f;
+    style.FrameBorderSize = 0.0f;
+    style.ScrollbarSize = 12.0f;
+    style.GrabMinSize = 12.0f;
+    style.SeparatorTextBorderSize = 1.0f;
+    style.SeparatorTextPadding = ImVec2(12, 6);
+    style.FontSizeBase = 18.0f;
+    style.FontScaleMain = 1.0f;
+    style.FontScaleDpi = 1.0f;
+    s_appliedScale = 1.0f;
+
+    style.Colors[ImGuiCol_Text] = ImVec4(0.91f, 0.93f, 0.96f, 1.00f);
+    style.Colors[ImGuiCol_TextDisabled] = kMuted;
+    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.055f, 0.067f, 0.086f, 0.97f);
+    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.075f, 0.090f, 0.115f, 0.85f);
+    style.Colors[ImGuiCol_PopupBg] = ImVec4(0.060f, 0.075f, 0.100f, 0.98f);
+    style.Colors[ImGuiCol_Border] = ImVec4(0.20f, 0.25f, 0.32f, 0.80f);
+    style.Colors[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
+    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
+    style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.14f, 0.17f, 0.22f, 1.00f);
+    style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.16f, 0.20f, 0.26f, 1.00f);
+    style.Colors[ImGuiCol_TitleBg] = ImVec4(0.045f, 0.055f, 0.075f, 1.00f);
+    style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.060f, 0.090f, 0.125f, 1.00f);
+    style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.045f, 0.055f, 0.075f, 1.00f);
+    style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.060f, 0.075f, 0.100f, 1.00f);
+    style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.040f, 0.050f, 0.070f, 0.60f);
+    style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.24f, 0.30f, 0.38f, 1.00f);
+    style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.32f, 0.40f, 0.50f, 1.00f);
+    style.Colors[ImGuiCol_ScrollbarGrabActive] = kAccent;
+    style.Colors[ImGuiCol_CheckMark] = kAccent;
+    style.Colors[ImGuiCol_SliderGrab] = kAccent;
+    style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.50f, 0.87f, 1.00f, 1.00f);
+    style.Colors[ImGuiCol_Button] = ImVec4(0.12f, 0.35f, 0.46f, 0.85f);
+    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.18f, 0.50f, 0.64f, 1.00f);
+    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.10f, 0.62f, 0.80f, 1.00f);
+    style.Colors[ImGuiCol_Header] = ImVec4(0.18f, 0.45f, 0.58f, 0.55f);
+    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.24f, 0.58f, 0.72f, 0.65f);
+    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.66f, 0.82f, 0.75f);
+    style.Colors[ImGuiCol_Separator] = ImVec4(0.20f, 0.25f, 0.32f, 0.75f);
+    style.Colors[ImGuiCol_SeparatorHovered] = ImVec4(0.30f, 0.55f, 0.68f, 0.80f);
+    style.Colors[ImGuiCol_SeparatorActive] = kAccent;
+    style.Colors[ImGuiCol_ResizeGrip] = ImVec4(0.30f, 0.70f, 0.90f, 0.25f);
+    style.Colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.35f, 0.75f, 0.95f, 0.60f);
+    style.Colors[ImGuiCol_ResizeGripActive] = kAccent;
+    style.Colors[ImGuiCol_Tab] = ImVec4(0.10f, 0.14f, 0.19f, 1.00f);
+    style.Colors[ImGuiCol_TabHovered] = ImVec4(0.18f, 0.42f, 0.55f, 1.00f);
+    style.Colors[ImGuiCol_TabSelected] = ImVec4(0.12f, 0.35f, 0.46f, 1.00f);
+    style.Colors[ImGuiCol_PlotHistogram] = kAccent;
+    style.Colors[ImGuiCol_PlotHistogramHovered] = ImVec4(0.55f, 0.90f, 1.00f, 1.00f);
+    style.Colors[ImGuiCol_TableHeaderBg] = ImVec4(0.08f, 0.11f, 0.15f, 1.00f);
+    style.Colors[ImGuiCol_TableBorderStrong] = ImVec4(0.20f, 0.25f, 0.32f, 0.80f);
+    style.Colors[ImGuiCol_TableBorderLight] = ImVec4(0.16f, 0.20f, 0.26f, 0.60f);
+    style.Colors[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
+    style.Colors[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.03f);
+    style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.20f, 0.55f, 0.75f, 0.45f);
+}
+
+void setupFonts() {
+    auto& io = ImGui::GetIO();
+
+    static ImVector<ImWchar> ranges;
+    if (ranges.empty()) ranges = buildGlyphRanges();
+
+    // Байты шрифта должны жить всё время работы ImGui (FontDataOwnedByAtlas = false).
+    static std::vector<uint8_t> fontBytes;
+
+    s_bodyFont = nullptr;
+    s_titleFont = nullptr;
+    s_fontFallback = false;
+
+    std::filesystem::path loadedFrom;
+    for (const auto& candidate : fontCandidates()) {
+        auto data = geode::utils::file::readBinary(candidate);
+        if (!data) continue;
+
+        fontBytes = std::move(data.unwrap());
+        s_bodyFont = addFontFromMemory(fontBytes, 18.0f, ranges.Data);
+        if (s_bodyFont) {
+            s_titleFont = addFontFromMemory(fontBytes, 27.0f, ranges.Data);
+            loadedFrom = candidate;
+            break;
+        }
+        fontBytes.clear();
+    }
+
+    if (!s_bodyFont) {
+        s_bodyFont = io.Fonts->AddFontDefault();
+        s_fontFallback = true;
+    }
+    if (!s_titleFont) s_titleFont = s_bodyFont;
+
+    io.FontDefault = s_bodyFont;
+
+    if (s_fontFallback) {
+        log::warn("FWC: шрифт с кириллицей не найден — используется ImGui default");
+    } else {
+        log::info("FWC: UI font: {}", loadedFrom.filename().string());
+    }
+}
+
 } // namespace
 
+void Overlay::setup() {
+    setupStyle();
+    setupFonts();
+}
+
+void Overlay::open() {
+    s_open = true;
+    s_centerNext = true;
+
+    auto& imgui = ImGuiCocos::get();
+    if (imgui.isInitialized()) {
+        imgui.setInputMode(ImGuiCocos::InputMode::Blocking);
+        imgui.setVisible(true);
+    }
+}
+
+void Overlay::close() {
+    s_open = false;
+
+    auto& imgui = ImGuiCocos::get();
+    if (imgui.isInitialized()) {
+        imgui.setVisible(false);
+        imgui.setInputMode(ImGuiCocos::InputMode::Default);
+    }
+}
+
+bool Overlay::isOpen() {
+    return s_open;
+}
+
 void Overlay::draw() {
+    if (!s_open) return;
+
     auto& core = Core::get();
     s_idCounter = 0;
 
-    // Мобильные экраны (android64): окно не больше дисплея,
-    // с ограничением при изменении размера.
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
-    const float maxW = std::max(200.0f, disp.x * 0.95f);
-    const float maxH = std::max(160.0f, disp.y * 0.95f);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(280.0f, maxW), std::min(180.0f, maxH)), ImVec2(maxW, maxH));
-    ImGui::SetNextWindowSize(ImVec2(std::min(560.0f, maxW), std::min(680.0f, maxH)), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("FWC — Click Analyzer", &core.showOverlay)) {
+    if (disp.x <= 1.0f || disp.y <= 1.0f) return;
+
+    // Мягкий DPI-скейл: на 1080p всё как задумано, на 720p/4K не разваливается.
+    const float uiScale = std::clamp(disp.y / 1080.0f, 0.80f, 2.0f);
+    if (std::fabs(uiScale - s_appliedScale) > 0.01f) {
+        ImGui::GetStyle().ScaleAllSizes(uiScale / s_appliedScale);
+        ImGui::GetStyle().FontScaleMain = uiScale;
+        s_appliedScale = uiScale;
+    }
+
+    // Мобильные экраны: окно не больше дисплея, с ограничением при изменении размера.
+    const float maxW = std::max(260.0f, disp.x * 0.95f);
+    const float maxH = std::max(220.0f, disp.y * 0.95f);
+    const float scale = s_appliedScale;
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(std::min(340.0f * scale, maxW), std::min(240.0f * scale, maxH)),
+        ImVec2(maxW, maxH));
+
+    if (s_centerNext) {
+        ImGui::SetNextWindowPos(ImVec2(disp.x * 0.5f, disp.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(
+            ImVec2(std::min(620.0f * scale, maxW), std::min(820.0f * scale, maxH)), ImGuiCond_Always);
+        s_centerNext = false;
+    } else {
+        ImGui::SetNextWindowSize(
+            ImVec2(std::min(620.0f * scale, maxW), std::min(820.0f * scale, maxH)), ImGuiCond_FirstUseEver);
+    }
+
+    bool open = true;
+    if (!ImGui::Begin("FWC — Click Analyzer", &open, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
+        if (!open) Overlay::close();
         return;
     }
 
-    // ------------------------------------------------------------------ статус
+    // ------------------------------------------------------------------ шапка
+    if (s_titleFont) ImGui::PushFont(s_titleFont, 27.0f);
+    ImGui::TextColored(kAccent, "FWC");
+    ImGui::SameLine(0.0f, 9.0f);
+    ImGui::TextUnformatted("Click Analyzer");
+    if (s_titleFont) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::TextDisabled("v1.0");
+
+    ImGui::TextDisabled("клики между отрисованными кадрами • анализ макро");
+
+    ImGui::Spacing();
+    ImGui::TextColored(core.inLevel ? kOk : kMuted, core.inLevel ? "LIVE" : "НЕТ УРОВНЯ");
+    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::TextDisabled("TPS %.1f", core.resolvedTps());
+    ImGui::SameLine(0.0f, 16.0f);
+    ImGui::TextDisabled("FPS ~%.0f", core.monitorFps);
+    if (core.cbf.maxCBF > 0) {
+        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::TextColored(cbfTone(core.cbf.maxCBF), "CBF max %d", core.cbf.maxCBF);
+    }
+
+    // ------------------------------------------------------------------ карточки CBF
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.075f, 0.090f, 0.115f, 0.90f));
+    ImGui::BeginChild("##fwc-stats", ImVec2(0, 96.0f * scale), ImGuiChildFlags_Borders);
+    if (ImGui::BeginTable("##fwc-stat-table", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
+        auto stat = [&](const char* label, const char* value, const ImVec4& color) {
+            ImGui::TableNextColumn();
+            if (s_titleFont) ImGui::PushFont(s_titleFont, 29.0f);
+            ImGui::TextColored(color, "%s", value);
+            if (s_titleFont) ImGui::PopFont();
+            ImGui::TextDisabled("%s", label);
+        };
+
+        char nowBuf[24], peakBuf[24], maxBuf[24], avgBuf[24];
+        std::snprintf(nowBuf, sizeof(nowBuf), "%d", core.cbf.liveCBF);
+        std::snprintf(peakBuf, sizeof(peakBuf), "%d", core.cbf.livePeak);
+        std::snprintf(maxBuf, sizeof(maxBuf), "%d", core.cbf.maxCBF);
+        std::snprintf(avgBuf, sizeof(avgBuf), "%.2f", core.cbf.avgCBF);
+
+        stat("сейчас", nowBuf, cbfTone(core.cbf.liveCBF));
+        stat("пик попытки", peakBuf, cbfTone(core.cbf.livePeak));
+        stat("макс. в макро", maxBuf, cbfTone(core.cbf.maxCBF));
+        stat("средний", avgBuf, kAccent);
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
     if (!core.inLevel) {
-        ImGui::TextDisabled("не в уровне — зайдите в уровень для live-CBF и снятия данных");
+        mutedWrapped("Зайдите в уровень и откройте это меню из паузы (кнопка CBF), чтобы снять объекты уровня для live-CBF и Deep-анализа.");
     } else {
         ImGui::Text("уровень снят: %s", core.platformerLevel ? "платформер" : "классика");
     }
     if (core.platformerLevel) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
-        ImGui::TextWrapped("платформер: Fast/Medium — неточная оценка, точность только в Deep");
+        ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+        ImGui::TextWrapped("Платформер: Fast/Medium — неточная оценка, точность только в Deep.");
         ImGui::PopStyleColor();
     }
 
     // ------------------------------------------------------------------ макро
-    ImGui::SeparatorText("Макро (папка <saveDir>/macros)");
-    {
-        if (ImGui::Button("Обновить список")) core.refreshList();
-        ImGui::SameLine();
-        if (ImGui::Button("Загрузить выбранный")) {
-            std::string err;
-            if (!core.loadSelected(err)) core.lastError = err;
-        }
-        ImGui::BeginChild(id("files").c_str(), ImVec2(0, 84), ImGuiChildFlags_Borders);
-        if (core.available.empty()) ImGui::TextDisabled("  .json/.gbot/.mhr файлов не найдено");
-        for (int i = 0; i < (int)core.available.size(); ++i) {
-            bool sel = (i == core.selectedFile);
-            if (ImGui::Selectable(core.available[i].name.c_str(), &sel)) core.selectedFile = i;
-        }
-        ImGui::EndChild();
+    sectionHeader("Макро");
+    if (ImGui::Button("Обновить список")) core.refreshList();
+    ImGui::SameLine();
+    if (ImGui::Button("Загрузить выбранный")) {
+        std::string err;
+        if (!core.loadSelected(err)) core.lastError = err;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Открыть папку")) {
+        geode::utils::file::openFolder(MacroManager::macrosDir());
+    }
 
-        if (core.macroLoaded) {
-            ImGui::Text("%s | тик: %lld | нажатий: %zu | TPS записи: %.1f%s",
-                        core.working.meta.formatName.c_str(),
-                        (long long)core.working.maxTick(),
-                        core.working.countClicks(),
-                        core.working.meta.tps,
-                        core.working.meta.tpsFromHeader ? " (из заголовка)" : " (ручное поле)");
-            if (core.workingDirty) ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "есть несохранённые правки");
-        } else {
-            ImGui::TextDisabled("макро не загружено");
-        }
-        for (const auto& w : core.warnings) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
-            ImGui::TextWrapped("%s", w.c_str());
-            ImGui::PopStyleColor();
-        }
+    mutedWrapped("Папка: %s", MacroManager::macrosDir().string().c_str());
+
+    ImGui::BeginChild(id("files").c_str(), ImVec2(0, 104.0f * scale), ImGuiChildFlags_Borders);
+    if (core.available.empty()) ImGui::TextDisabled("  .json / .gbot / .mhr файлов не найдено");
+    for (int i = 0; i < (int)core.available.size(); ++i) {
+        bool sel = (i == core.selectedFile);
+        if (ImGui::Selectable(core.available[i].name.c_str(), &sel)) core.selectedFile = i;
+        ImGui::SameLine();
+        ImGui::TextDisabled(".%s", core.available[i].ext.c_str());
+    }
+    ImGui::EndChild();
+
+    if (core.macroLoaded) {
+        ImGui::TextColored(kAccent, "%s", core.working.meta.formatName.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("| тик: %lld | нажатий: %zu | TPS записи: %.1f%s",
+                            (long long)core.working.maxTick(),
+                            core.working.countClicks(),
+                            core.working.meta.tps,
+                            core.working.meta.tpsFromHeader ? " (из заголовка)" : " (ручное поле)");
+        if (core.workingDirty) ImGui::TextColored(kWarn, "есть несохранённые правки");
+    } else {
+        ImGui::TextDisabled("макро не загружено");
+    }
+    for (const auto& w : core.warnings) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+        ImGui::TextWrapped("%s", w.c_str());
+        ImGui::PopStyleColor();
     }
 
     // ------------------------------------------------------------------ TPS
-    ImGui::SeparatorText("TPS");
-    ImGui::SetNextItemWidth(160);
-    ImGui::InputDouble("TPS (ручное поле)", &core.manualTps, 1.0, 10.0, "%.1f");
+    sectionHeader("TPS");
+    ImGui::SetNextItemWidth(170.0f * scale);
+    ImGui::InputDouble("TPS записи", &core.manualTps, 1.0, 10.0, "%.1f");
     ImGui::SameLine();
-    ImGui::Text("используется: %.1f | FPS монитора ~%.0f", core.resolvedTps(), core.monitorFps);
+    if (ImGui::SmallButton("240")) core.manualTps = 240.0;
+    ImGui::SameLine();
+    ImGui::TextDisabled("используется: %.1f | FPS монитора ~%.0f", core.resolvedTps(), core.monitorFps);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Приоритет: ручное поле -> TPS из заголовка макро -> 240.\n"
+                          "Сетка тиков симуляции всегда 1/TPS.");
+    }
 
     // ------------------------------------------------------------------ режимы
-    ImGui::SeparatorText("Режим анализа");
+    sectionHeader("Режим анализа");
     int mode = (int)core.mode;
-    ImGui::RadioButton("Fast", &mode, 0); ImGui::SameLine();
-    ImGui::RadioButton("Medium", &mode, 1); ImGui::SameLine();
+    ImGui::RadioButton("Fast", &mode, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Medium", &mode, 1);
+    ImGui::SameLine();
     ImGui::RadioButton("Deep", &mode, 2);
     core.mode = (AnalyzeMode)mode;
+
     switch (core.mode) {
         case AnalyzeMode::Fast:
-            ImGui::TextDisabled("CBF напрямую из макро, мгновенно, realtime");
+            ImGui::TextDisabled("CBF напрямую из макро, мгновенно, realtime.");
             break;
         case AnalyzeMode::Medium:
-            ImGui::TextDisabled("симуляция без коллизий: отсев пустых нажатий, 2P, realtime");
+            ImGui::TextDisabled("Симуляция без коллизий: отсев пустых нажатий, 2P, realtime.");
             break;
         case AnalyzeMode::Deep:
-            ImGui::TextDisabled("коллизии, hold-пары, орб-окна, ре-симуляция, минимизация CBF (по кнопке)");
+            ImGui::TextDisabled("Коллизии, hold-пары, орб-окна, ре-симуляция, минимизация CBF.");
             break;
     }
 
-    if (core.mode == AnalyzeMode::Deep) ImGui::Checkbox("кросс-проверка TPS (240 vs заявленный)", &core.deepCrossCheck);
+    if (core.mode == AnalyzeMode::Deep) {
+        ImGui::Checkbox("кросс-проверка TPS (240 vs заявленный)", &core.deepCrossCheck);
+    }
 
-    if (ImGui::Button(core.mode == AnalyzeMode::Deep ? "Запустить Deep-анализ" : "Анализировать")) {
+    const bool deep = core.mode == AnalyzeMode::Deep;
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.55f, 0.70f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.66f, 0.84f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccent);
+    if (ImGui::Button(deep ? "Запустить Deep-анализ" : "Анализировать", ImVec2(-1.0f, 34.0f * scale))) {
         core.runAnalysis();
     }
+    ImGui::PopStyleColor(3);
+
     if (core.analyzing) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "%s", core.analyzeStatus.c_str());
+        ImGui::TextColored(kAccent, "%s", core.analyzeStatus.c_str());
     }
     if (!core.lastError.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
-        ImGui::TextWrapped("ошибка: %s", core.lastError.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+        ImGui::TextWrapped("Ошибка: %s", core.lastError.c_str());
         ImGui::PopStyleColor();
     }
     if (core.simValid && !core.sim.warning.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.2f, 1.0f));
-        ImGui::TextWrapped("внимание: %s", core.sim.warning.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+        ImGui::TextWrapped("Внимание: %s", core.sim.warning.c_str());
         ImGui::PopStyleColor();
     }
     if (core.simValid && core.sim.deathTick >= 0) {
-        ImGui::TextWrapped("симуляция: смерть на тике %lld из %lld",
+        ImGui::TextWrapped("Симуляция: смерть на тике %lld из %lld",
                            (long long)core.sim.deathTick, (long long)core.sim.maxTick);
     }
     if (core.simValid && core.level.unknownObjects > 0) {
-        ImGui::TextDisabled("в уровне есть неопознанные объекты (%d) — точность Deep снижена",
+        ImGui::TextDisabled("В уровне есть неопознанные объекты (%d) — точность Deep снижена.",
                             (int)core.level.unknownObjects);
     }
 
-    // ------------------------------------------------------------------ CBF
-    ImGui::SeparatorText("CBF (клики на кадр)");
+    // ------------------------------------------------------------------ CBF-графики
+    sectionHeader("CBF (клики на кадр)");
     if (core.inLevel && core.macroLoaded) {
-        ImGui::Text("сейчас: %d | пик попытки: %d", core.cbf.liveCBF, core.cbf.livePeak);
+        const int denom = std::max(1, std::max(core.cbf.livePeak, core.cbf.maxCBF));
+        const float frac = std::clamp((float)core.cbf.liveCBF / (float)denom, 0.0f, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, cbfTone(core.cbf.liveCBF));
+        ImGui::ProgressBar(frac, ImVec2(-1.0f, 6.0f * scale), "");
+        ImGui::PopStyleColor();
+
         if (!core.cbf.liveHistory.empty()) {
             std::vector<float> live(core.cbf.liveHistory.begin(), core.cbf.liveHistory.end());
             int peak = std::max(1, core.cbf.livePeak);
             for (auto& v : live) v = std::min(1.0f, (float)v / (float)peak);
-            ImGui::PlotHistogram("##live", live.data(), (int)live.size(), 0, nullptr, 0.0f, 1.0f, ImVec2(0, 60));
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, kAccent);
+            ImGui::PlotHistogram("##live", live.data(), (int)live.size(), 0, nullptr,
+                                 0.0f, 1.0f, ImVec2(0, 62.0f * scale));
+            ImGui::PopStyleColor();
+            ImGui::TextDisabled("live: %d в текущем кадре | пик попытки: %d",
+                                core.cbf.liveCBF, core.cbf.livePeak);
+        } else {
+            ImGui::TextDisabled("live-история появится после нескольких кадров игры");
         }
+    } else {
+        ImGui::TextDisabled("live-CBF: зайдите в уровень и загрузите макро");
     }
+
     if (core.cbf.maxCBF > 0 || !core.cbf.frames.empty()) {
-        ImGui::Text("гистограмма: max %d, средний %.2f (по кадрам с кликами)", core.cbf.maxCBF, core.cbf.avgCBF);
+        ImGui::Text("Гистограмма: max %d, средний %.2f (по кадрам с кликами)",
+                    core.cbf.maxCBF, core.cbf.avgCBF);
         static std::vector<float> buckets;
         fillBuckets(core.cbf.frames, buckets, core.cbf.maxCBF);
-        ImGui::PlotHistogram("##hist", buckets.data(), (int)buckets.size(), 0, nullptr, 0.0f, 1.0f, ImVec2(0, 100));
+        if (!buckets.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, kAccent);
+            ImGui::PlotHistogram("##hist", buckets.data(), (int)buckets.size(), 0, nullptr,
+                                 0.0f, 1.0f, ImVec2(0, 96.0f * scale));
+            ImGui::PopStyleColor();
+        }
     }
 
     // ------------------------------------------------------------------ редактор
     if (core.macroLoaded) {
-        ImGui::SeparatorText("Редактор кликов (правки в рабочей копии)");
+        sectionHeader("Редактор кликов (правки в рабочей копии)");
         static int selected = -1;
         static int rangeFrom = 0, rangeTo = 0;
         static int rangeDeltaTicks = 1;
@@ -187,20 +560,21 @@ void Overlay::draw() {
         static int spreadWindowMs = 50;
         static int spreadThreshold = 3;
 
-        if (selected >= (int)core.working.inputs.size()) selected = core.working.inputs.empty() ? -1 : (int)core.working.inputs.size() - 1;
+        if (selected >= (int)core.working.inputs.size()) {
+            selected = core.working.inputs.empty() ? -1 : (int)core.working.inputs.size() - 1;
+        }
 
-        ImGui::BeginChild(id("clicks").c_str(), ImVec2(0, 180), ImGuiChildFlags_Borders);
+        ImGui::BeginChild(id("clicks").c_str(), ImVec2(0, 170.0f * scale), ImGuiChildFlags_Borders);
         {
             const auto& ins = core.working.inputs;
             int lo = 0, hi = (int)ins.size();
             if (hi > 400) {
-                // окно просмотра вокруг выделенного
                 lo = std::max(0, selected - 200);
                 hi = std::min(hi, lo + 400);
             }
             for (int i = lo; i < hi; ++i) {
                 const auto& in = ins[i];
-                char label[128];
+                char label[160];
                 std::snprintf(label, sizeof(label), "#%d  t=%lld  p%d  %s  %s",
                               i, (long long)in.tick,
                               in.player == PlayerSlot::P2 ? 2 : 1,
@@ -209,7 +583,7 @@ void Overlay::draw() {
                 bool sel = (i == selected);
                 if (ImGui::Selectable(label, &sel)) {
                     selected = i;
-                    rangeFrom = rangeTo = in.tick;
+                    rangeFrom = rangeTo = (int)in.tick;
                 }
             }
         }
@@ -237,8 +611,9 @@ void Overlay::draw() {
                     core.deepStale = true;
                     if (!rep.newIndices.empty()) selected = (int)rep.newIndices.front();
                     std::string err;
-                    if (core.simValid && core.sim.mode == SimMode::Deep)
+                    if (core.simValid && core.sim.mode == SimMode::Deep) {
                         core.revalidateRange(before.tick, before.tick, err);
+                    }
                     if (core.mode == AnalyzeMode::Fast) core.buildHistogram();
                     core.lastError = rep.message;
                 }
@@ -247,7 +622,7 @@ void Overlay::draw() {
             if (ImGui::Button("-1 тик")) doEdit(false, -1);
             ImGui::SameLine();
             if (ImGui::Button("+1 тик")) doEdit(false, +1);
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(90.0f * scale);
             ImGui::InputInt("мс", &shiftMsAmt);
             ImGui::SameLine();
             if (ImGui::Button("-мс")) doEdit(true, -(double)shiftMsAmt);
@@ -256,11 +631,11 @@ void Overlay::draw() {
         }
 
         ImGui::Separator();
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(120.0f * scale);
         ImGui::InputInt("участок от (тик)", &rangeFrom);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(120.0f * scale);
         ImGui::InputInt("до", &rangeTo);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(120.0f * scale);
         ImGui::InputInt("сдвиг, тиков", &rangeDeltaTicks);
         if (ImGui::Button("Сдвинуть участок")) {
             EditReport rep;
@@ -272,9 +647,9 @@ void Overlay::draw() {
             }
         }
 
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(120.0f * scale);
         ImGui::InputInt("размазка: окно ±мс", &spreadWindowMs);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(120.0f * scale);
         ImGui::InputInt("порог CBF", &spreadThreshold);
         if (ImGui::Button("Авто-размазка пиков (Window-клики)")) {
             EditReport rep;
@@ -288,17 +663,36 @@ void Overlay::draw() {
             }
         }
         if (core.deepStale && core.simValid) {
-            ImGui::TextDisabled("окна кликов устарели после правок — перезапустите Deep для актуальной размазки");
+            ImGui::TextDisabled("Окна кликов устарели после правок — перезапустите Deep для актуальной размазки.");
         }
 
         if (ImGui::Button("Экспорт (*_edited в папку macros)")) {
             std::string outPath, err;
-            if (core.exportEdited(outPath, err)) core.lastError.clear();
-            else core.lastError = err;
+            if (core.exportEdited(outPath, err)) {
+                core.lastError.clear();
+                log::info("FWC: экспортировано в {}", outPath);
+            } else {
+                core.lastError = err;
+            }
         }
     }
 
+    // ------------------------------------------------------------------ подвал
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (s_fontFallback) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+        ImGui::TextWrapped("Шрифт с кириллицей не найден: русский текст может отображаться как ???. "
+                           "Проверьте resources/Roboto-Regular.ttf в моде.");
+        ImGui::PopStyleColor();
+    }
+    if (ImGui::Button("Закрыть", ImVec2(-1.0f, 0.0f))) {
+        Overlay::close();
+    }
+    ImGui::TextDisabled("FWC • v1.0 • кнопка «CBF» в меню паузы");
+
     ImGui::End();
+    if (!open) Overlay::close();
 }
 
 } // namespace fwc
